@@ -1,0 +1,145 @@
+{
+  "schema_version": "1.0.0",
+  "audit_date": "2026-12-26",
+  "purpose": "Automated CI license & IP compliance gate for AssayLink (Suite 4 of FigMOL/SeqClone/FigDock/AssayLink). Fails build if any GPL/AGPL/NC/NO-LICENSE/proprietary dependency or reverse-engineered binary container handler appears in Python or npm dependencies.",
+  "allowed_spdx_green": [
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSD-3-Clause-Clear",
+    "Apache-2.0",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "BSL-1.0",
+    "PSF-2.0",
+    "Python-2.0",
+    "CC0-1.0",
+    "CC-BY-4.0",
+    "Unlicense",
+    "LicenseRef-Biopython-License-Agreement"
+  ],
+  "allowed_spdx_yellow_dynamic_only": [
+    "MPL-2.0",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later"
+  ],
+  "yellow_dynamic_policy": {
+    "rule": "Must be consumed unmodified as external PyPI/Conda wheels (no vendoring or static copying into MIT source tree). Must be recorded in THIRD_PARTY_NOTICES.md.",
+    "approved_yellow_packages": {},
+    "version_floors": {
+      "mdanalysis": ">=2.8.0",
+      "pdb2pqr": ">=3.0.0"
+    }
+  },
+  "denied_spdx_patterns": [
+    "GPL",
+    "AGPL",
+    "SSPL",
+    "CC-BY-NC",
+    "Academic",
+    "NonCommercial",
+    "Non-Commercial",
+    "Proprietary",
+    "NOASSERTION",
+    "UNKNOWN"
+  ],
+  "dev_only_exemptions": {
+    "rule": "Build/lint/test-only tools never shipped in runtime closure. GPL/AGPL/SSPL/NonCommercial are NEVER broadly exempted; only `gpl_dev_tool_exceptions` (explicitly audited CI-only build validators never imported by runtime) are downgraded to warnings.",
+    "gpl_dev_tool_exceptions": {
+      "docutils": "Transitive dev-only dependency of twine/readme-renderer (never imported or shipped by AssayLink); core is Public Domain/BSD-2 with an unused Emacs rst.el file under GPL-3.0."
+    },
+    "packages": {
+      "pytest": "Dev test runner",
+      "ruff": "Dev linter",
+      "mypy": "Dev typechecker",
+      "mypy-extensions": "Dev typechecker helper",
+      "librt": "Mypy runtime helper",
+      "build": "PEP 517 build frontend",
+      "pyproject-hooks": "PEP 517 hook runner",
+      "twine": "Wheel metadata validator",
+      "readme-renderer": "Twine README validator",
+      "docutils": "Twine RST validator",
+      "pkginfo": "Twine wheel reader",
+      "requests-toolbelt": "Twine HTTP helper",
+      "keyring": "Twine optional keyring",
+      "jaraco-classes": "Keyring helper",
+      "jaraco-context": "Keyring helper",
+      "jaraco-functools": "Keyring helper",
+      "more-itertools": "Keyring helper",
+      "nh3": "Twine HTML sanitizer",
+      "rfc3986": "Twine URL validator",
+      "id": "Twine OIDC helper",
+      "iniconfig": "Pytest config parser",
+      "pluggy": "Pytest plugin manager",
+      "pygments": "Dev syntax highlighter",
+      "pathspec": "Ruff/mypy path matcher",
+      "pip": "Python installer",
+      "setuptools": "Python build helper",
+      "wheel": "Python wheel helper",
+      "uv": "Python package manager",
+      "coverage": "Dev coverage reporter",
+      "packaging": "PEP 440/508 parser",
+      "colorama": "Windows CLI color helper"
+    }
+  },
+  "blocked_packages_exact": {
+    "moltenprot": "EMBLEM Academic Non-Commercial Only",
+    "dsfworld": "No LICENSE (All Rights Reserved)",
+    "anabel": "GPL-3.0",
+    "py50": "GPL-3.0",
+    "pycorn": "GPL-2.0",
+    "drc": "GPL-2.0 / GPL-3.0",
+    "dr4pl": "GPL-3.0",
+    "evilfit": "Proprietary / Closed-Source",
+    "plip": "GPL-2.0-only + OpenBabel GPL-2.0",
+    "openbabel": "GPL-2.0",
+    "openbabel-wheel": "GPL-2.0",
+    "arpeggio": "GPL-3.0",
+    "primer3-py": "GPL-2.0-or-later",
+    "primer3": "GPL-2.0",
+    "foldseek": "GPL-3.0",
+    "hhsuite": "GPL-3.0",
+    "jalview": "GPL-3.0",
+    "ugene": "GPL-2.0",
+    "antpack": "Academic Software Licence (ASL) non-commercial in v0.3.9+",
+    "riot-na": "CC BY-NC 4.0 non-commercial",
+    "riot_na": "CC BY-NC 4.0 non-commercial",
+    "abpred": "AGPL-3.0 SaaS contamination",
+    "protein-sol": "GPL-3.0",
+    "pyrosetta": "Academic-free / commercial license required",
+    "foldx": "Commercial license required from CRG",
+    "camsol": "Cambridge Enterprise Academic Non-Commercial Only",
+    "netmhcpan": "DTU Academic Non-Commercial Only",
+    "netmhciipan": "DTU Academic Non-Commercial Only",
+    "mixmhc2pred": "Ludwig Institute Academic Non-Commercial Only",
+    "bigmhc": "JHU Academic Non-Commercial Only",
+    "mhcnuggets": "JHU Academic Non-Commercial Only",
+    "molecularnodes": "GPL-3.0"
+  },
+  "blocked_data_and_patent_guards": [
+    {
+      "id": "FORMAT-NO-REVERSE-ENG",
+      "description": "DMCA §1201 / EULA boundary for encrypted/proprietary instrument binaries",
+      "rule": "Never reverse-engineer or decode proprietary encrypted instrument containers (.blr, .res, .bfr). Only parse legal official exports (CSV/TSV/XLSX) and Allotrope Simple Model (ASM) JSON."
+    },
+    {
+      "id": "PATENT-SAP-US9922164B2",
+      "description": "MIT/Novartis Spatial Aggregation Propensity (SAP) patent US9922164B2 ACTIVE until 2029-06-19",
+      "rule": "Do NOT implement MIT dynamic SAP scoring before 2029-06-19."
+    },
+    {
+      "id": "DATA-CYCPEPTMPDB-NC",
+      "description": "CycPeptMPDB is academic-use-only (no commercial redistribution)",
+      "rule": "Never bundle CycPeptMPDB datasets."
+    },
+    {
+      "id": "DATA-UNIMOD-COPYLEFT",
+      "description": "Unimod uses a Copyleft data license",
+      "rule": "Never mix Unimod XML/tables into MIT core source."
+    }
+  ]
+}

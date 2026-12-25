@@ -1,0 +1,106 @@
+{
+  "schema": "seqclone_plate_map_v1",
+  "plate_format": 96,
+  "plate_name": "Binder_Campaign_P01",
+  "target_structure": "EGFR_binder_complex.cif",
+  "wells": {
+    "A1": {
+      "construct_id": "Var_A1_Thermostab",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGYYFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "STANDARD",
+      "predicted_kd_nm": 3.5,
+      "predicted_tm_c": 73.0,
+      "boltz2_affinity_pred": -2.45,
+      "iptm": 0.91,
+      "mutations": [
+        "B:A33V",
+        "B:S54W"
+      ],
+      "chain_id": "B"
+    },
+    "A2": {
+      "construct_id": "Var_B2_CorePack",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGYYFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "STANDARD",
+      "predicted_kd_nm": 14.0,
+      "predicted_tm_c": 68.5,
+      "boltz2_affinity_pred": -1.85,
+      "iptm": 0.87,
+      "mutations": [
+        "B:L45I"
+      ],
+      "chain_id": "B"
+    },
+    "A3": {
+      "construct_id": "WT_Binder",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGYYFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "STANDARD",
+      "predicted_kd_nm": 32.0,
+      "predicted_tm_c": 63.0,
+      "boltz2_affinity_pred": -1.49,
+      "iptm": 0.82,
+      "mutations": [],
+      "chain_id": "B"
+    },
+    "A4": {
+      "construct_id": "Var_C3_Destab",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGYYFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "COMPLEX",
+      "predicted_kd_nm": 190.0,
+      "predicted_tm_c": 53.0,
+      "boltz2_affinity_pred": -0.72,
+      "iptm": 0.69,
+      "mutations": [
+        "B:G55D",
+        "B:W103A"
+      ],
+      "chain_id": "B"
+    },
+    "A5": {
+      "construct_id": "Var_E5_SteepAgg",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGYYFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "COMPLEX",
+      "predicted_kd_nm": 24.0,
+      "predicted_tm_c": 61.0,
+      "boltz2_affinity_pred": -1.62,
+      "iptm": 0.78,
+      "mutations": [
+        "B:F29W"
+      ],
+      "chain_id": "B"
+    },
+    "A6": {
+      "construct_id": "NegCtrl_Scramble",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKAAAAAFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "STANDARD",
+      "predicted_kd_nm": 10000.0,
+      "predicted_tm_c": 60.0,
+      "boltz2_affinity_pred": 1.0,
+      "iptm": 0.31,
+      "mutations": [
+        "B:R98A"
+      ],
+      "chain_id": "B"
+    },
+    "B1": {
+      "construct_id": "Var_D4_FlatOffTrap",
+      "protein_sequence": "EVQLVESGGGLVQPGGSLRLSCAASGFTFSSYAMSWVRQAPGKGLEWVSAISGSGGSTYYADSVKGRFTISRDNSKNTLYLQMNSLRAEDTAVYYCAKDRGYYFDYWGQGTLVTVSS",
+      "cds_bp": 357,
+      "complexity_tier": "STANDARD",
+      "predicted_kd_nm": 0.5,
+      "predicted_tm_c": 71.0,
+      "boltz2_affinity_pred": -3.3,
+      "iptm": 0.93,
+      "mutations": [
+        "B:Y100W"
+      ],
+      "chain_id": "B"
+    }
+  }
+}

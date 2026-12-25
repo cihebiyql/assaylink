@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use AssayLink in academic or industrial research, please cite it as below."
+title: "AssayLink: Local-First Biophysical Curve Fitting & Dry-Wet Closed-Loop Workbench"
+version: "0.1.0"
+date-released: "2026-12-26"
+license: "MIT"
+authors:
+  - family-names: "Yu"
+    given-names: "Qiule"
+repository-code: "https://github.com/cihebiyql/assaylink"
+keywords:
+  - biophysics
+  - SPR
+  - BLI
+  - nanoDSF
+  - ELISA
+  - 4PL
+  - SEC-HPLC
+  - protein-design

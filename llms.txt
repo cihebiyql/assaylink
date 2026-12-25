@@ -1,0 +1,12 @@
+# AssayLink — Machine-Readable Agent & CLI Summary
+
+Package: `assaylink` v0.1.0 (MIT License, zero GPL, local-first)
+Sister suites: `figmol` (3D), `seqclone` (1D/cloning), `figdock` (docking)
+
+## Entrypoints
+- CLI: `assaylink` (`open`, `fit-spr`, `fit-dsf`, `fit-elisa`, `fit-sec`, `bridge-export`, `mcp serve`, `mcp install`, `version`)
+- MCP Server: `assaylink-mcp` (8 tools over stdio: `list_assay_samples`, `fit_spr_kinetics`, `fit_nanodsf_thermal`, `fit_elisa_4pl`, `integrate_sec_chromatogram`, `import_seqclone_plate_map`, `export_figmol_wetlab_overlay`, `export_assay_svg`)
+
+## Legal Formats
+- Supported: CSV, TSV, macro-free XLSX, Allotrope Simple Model (ASM) JSON, `seqclone_plate_map_v1` JSON.
+- Rejected: `.blr`, `.res`, `.bfr`, `.xlsm` (`FORMAT-NO-REVERSE-ENG`).
