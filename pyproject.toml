@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "assaylink"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source local-first biophysical wet-lab curve fitting (SPR/BLI, nanoDSF, 4PL ELISA, SEC-HPLC) and SeqClone/FigMOL dry-wet closed-loop workbench (MIT, zero GPL)"
 readme = "README.md"
 license = "MIT"
@@ -88,6 +88,8 @@ artifacts = [
 include = [
     "src/assaylink/**",
     "tests/**",
+    "docs/**",
+    "web/public/**",
     "web/src/**",
     "web/index.html",
     "web/package.json",

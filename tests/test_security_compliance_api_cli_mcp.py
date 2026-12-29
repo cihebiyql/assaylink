@@ -1,4 +1,4 @@
-"""Security, legal compliance gate, FastAPI server, Typer CLI & 8-tool MCP tests for AssayLink."""
+"""Security, legal compliance gate, FastAPI server, Typer CLI & 9-tool MCP tests for AssayLink."""
 
 from __future__ import annotations
 
@@ -138,6 +138,59 @@ def test_fastapi_server_token_auth_session_isolation_and_endpoints() -> None:
     assert svg_r.status_code == 200
     assert "<svg" in svg_r.json()["svg"]
 
+    # Round 2 refit endpoints & upload model_selection + demo_cleared synchronization
+    mtl_csv = client.get("/api/sample/sample_spr_mtl_transport.csv", headers=hdr_a).text
+    r_demo = client.post("/api/spr/fit", json={"text": mtl_csv, "is_demo": True}, headers=hdr_a)
+    assert r_demo.status_code == 200
+    assert r_demo.json()["selected_model"] == "mass_transport_limited"
+
+    r_refit_1to1 = client.post(
+        "/api/spr/refit",
+        json={"model_selection": "1to1", "sample_id": r_demo.json()["sample_id"]},
+        headers=hdr_a,
+    )
+    assert r_refit_1to1.status_code == 200
+    assert r_refit_1to1.json()["selected_model"] == "langmuir_1to1"
+    assert "mass_transport_limited" in r_refit_1to1.json()["model_comparison"]["models"]
+
+    # User upload clears synthetic demo session and respects model_selection Form field
+    up_dsf = client.post(
+        "/api/upload",
+        data={"modality": "thermal", "model_selection": "single"},
+        files={
+            "file": (
+                "mab.csv",
+                client.get("/api/sample/sample_nanodsf_mab_dual_tm_tagg.csv", headers=hdr_a).text.encode("utf-8"),
+                "text/csv",
+            )
+        },
+        headers=hdr_a,
+    )
+    assert up_dsf.status_code == 200
+    up_dsf_json = up_dsf.json()
+    assert up_dsf_json["demo_cleared"] is True
+    assert all(s["selected_model"] == "single_two_state" for s in up_dsf_json["samples"])
+    r_dsf_refit = client.post("/api/thermal/refit", json={"model_selection": "auto"}, headers=hdr_a)
+    assert r_dsf_refit.status_code == 200
+    assert r_dsf_refit.json()["dual_domain_count"] == 3
+
+    up_elisa = client.post(
+        "/api/upload",
+        data={"modality": "dose_response", "mode": "activation"},
+        files={
+            "file": (
+                "hook.csv",
+                client.get("/api/sample/sample_elisa_hook_effect.csv", headers=hdr_a).text.encode("utf-8"),
+                "text/csv",
+            )
+        },
+        headers=hdr_a,
+    )
+    assert up_elisa.status_code == 200
+    r_el_refit = client.post("/api/dose-response/refit", json={"mode": "inhibition"}, headers=hdr_a)
+    assert r_el_refit.status_code == 200
+    assert all(s["mode"] == "inhibition" for s in r_el_refit.json()["samples"])
+
 
 def test_cli_and_mcp_end_to_end(tmp_path: Path) -> None:
     runner = CliRunner()
@@ -145,7 +198,7 @@ def test_cli_and_mcp_end_to_end(tmp_path: Path) -> None:
 
     r_ver = runner.invoke(cli_app, ["version"])
     assert r_ver.exit_code == 0
-    assert "0.1.0" in r_ver.output
+    assert "0.2.0" in r_ver.output
 
     spr_svg = tmp_path / "spr.svg"
     r_spr = runner.invoke(cli_app, ["fit-spr", str(samples_dir / "sample_spr_binder_good.csv"), "--svg", str(spr_svg)])
@@ -182,7 +235,7 @@ def test_cli_and_mcp_end_to_end(tmp_path: Path) -> None:
     assert r_el.exit_code == 0
     assert "inactive" in r_el.output.lower()
 
-    # Verify 8 MCP tools registered (explicitly jailed to tmp_path)
+    # Verify 9 MCP tools registered (explicitly jailed to tmp_path)
     mcp = build_mcp_server(AssayLinkEngine(workspace_dir=tmp_path))
     tools = mcp._tool_manager.list_tools()
     tool_names = {t.name for t in tools}
@@ -195,6 +248,7 @@ def test_cli_and_mcp_end_to_end(tmp_path: Path) -> None:
         "import_seqclone_plate_map",
         "export_figmol_wetlab_overlay",
         "export_assay_svg",
+        "export_biophysical_dossier",
     }
     # Smoke-call MCP tools directly via tool_manager
     out_overlay = tmp_path / "mcp_out"

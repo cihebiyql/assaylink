@@ -32,6 +32,7 @@ _WELL_RE = re.compile(r"^([A-P])(0?[1-9]|1[0-9]|2[0-4])$")
 
 class FigMolCalibrationPairModel(BaseModel):
     construct_id: str
+    plate: str | None = None
     well: str | None = None
     measured_source: Literal["kd", "xc50", "tm"]
     predicted: float
@@ -60,9 +61,15 @@ class FigMolCalibrationModel(BaseModel):
 class FigMolConstructRecordModel(BaseModel):
     construct_id: str = Field(min_length=1)
     well: str | None = None
+    plate: str | None = None
     protein_sequence: str = ""
     cds_bp: int | None = None
     complexity_tier: str | None = None
+    vector_name: str | None = None
+    host: str | None = None
+    cai_score: float | None = None
+    gc_pct: float | None = None
+    orf_verified: bool | None = None
     predicted_kd_nm: float | None = None
     predicted_ic50_nm: float | None = None
     predicted_tm_c: float | None = None
@@ -74,13 +81,24 @@ class FigMolConstructRecordModel(BaseModel):
     kd_nm: float | None = None
     kd_nm_ci95: list[float | None] | None = None
     kd_nm_upper_bound: float | None = None
+    kd_nm_replicates: list[float] | None = None
+    kd_nm_range: list[float] | None = None
+    replicate_n: int | None = None
     k_on_m_inv_s_inv: float | None = None
     k_off_s_inv: float | None = None
     k_off_identifiable: bool = True
+    k_off_status: Literal["resolved", "below_limit", "drift", "no_convergence", "unreported"] = "unreported"
+    kd_method: Literal["kinetic", "steady_state", "equilibrium", "unreported"] = "unreported"
+    kd_by_method: dict[str, dict[str, Any]] | None = None
+    censor_reason: str | None = None
+    spr_recommended_model: str | None = None
+    spr_damkohler_number: float | None = None
     spr_qc: str | None = None
     tm_c: float | None = None
     tm_ci95_c: list[float | None] | None = None
+    tm2_c: float | None = None
     t_onset_c: float | None = None
+    t_agg_c: float | None = None
     delta_tm_c: float | None = None
     thermal_qc: str | None = None
     xc50_nm: float | None = None
@@ -89,6 +107,8 @@ class FigMolConstructRecordModel(BaseModel):
     hill_slope: float | None = None
     fdr_q_value: float | None = None
     fdr_pass: bool | None = None
+    lack_of_fit_p: float | None = None
+    hook_effect_detected: bool | None = None
     elisa_qc: str | None = None
     monomer_pct: float | None = None
     hmw_pct: float | None = None
@@ -167,9 +187,9 @@ def parse_seqclone_plate_map(
         data = data["assaylink_plate_map"]
 
     schema_val = str(data.get("schema") or "").strip()
-    if schema_val != "seqclone_plate_map_v1":
+    if schema_val not in ("seqclone_plate_map_v1", "seqclone_plate_map_v2"):
         raise ValueError(
-            f"Unsupported or missing plate map schema `{schema_val}`; expected `seqclone_plate_map_v1`."
+            f"Unsupported or missing plate map schema `{schema_val}`; expected `seqclone_plate_map_v1` or `seqclone_plate_map_v2`."
         )
 
     raw_pf = data.get("plate_format")
@@ -181,32 +201,78 @@ def parse_seqclone_plate_map(
     if not isinstance(wells_raw, dict) or not wells_raw:
         raise ValueError("Plate map JSON must contain a non-empty `wells` dictionary.")
 
+    default_plate_name = str(data.get("plate_name") or "Plate_01")
     normalized_wells: dict[str, dict[str, Any]] = {}
-    for well_id, entry in wells_raw.items():
+    seen_ci_keys: set[str] = set()
+    seen_construct_ids: dict[str, str] = {}
+    distinct_plates: set[str] = set()
+
+    for raw_key, entry in wells_raw.items():
         if not isinstance(entry, dict):
-            raise ValueError(f"Well entry `{well_id}` must be a JSON object.")
-        norm_well = _normalize_and_validate_well(well_id, plate_format)
-        if norm_well in normalized_wells:
-            raise ValueError(f"Duplicate normalized well coordinate `{norm_well}` in plate map.")
+            raise ValueError(f"Well entry `{raw_key}` must be a JSON object.")
+        key_str = str(raw_key).strip()
+        if ":" in key_str:
+            plate_part, well_part = key_str.rsplit(":", 1)
+            norm_well = _normalize_and_validate_well(well_part, plate_format)
+            plate_label = str(entry.get("plate") or plate_part.strip() or default_plate_name)
+            norm_key = f"{plate_label}:{norm_well}"
+        else:
+            norm_well = _normalize_and_validate_well(key_str, plate_format)
+            plate_label = str(entry.get("plate") or default_plate_name)
+            norm_key = norm_well
+
+        ci_key = f"{plate_label.upper()}:{norm_well}"
+        if ci_key in seen_ci_keys or norm_key in normalized_wells:
+            raise ValueError(f"Duplicate normalized well coordinate `{norm_key}` in plate map.")
+        seen_ci_keys.add(ci_key)
+        distinct_plates.add(plate_label)
+
         cid = str(entry.get("construct_id") or entry.get("id") or "").strip()
         if not cid:
-            raise ValueError(f"Well `{norm_well}` is missing required `construct_id`.")
+            raise ValueError(f"Well `{norm_key}` is missing required `construct_id`.")
+        # Scope construct_id uniqueness per plate so multi-plate v2 replicate controls (e.g. WT on P01 & P02) work cleanly
+        plate_cid_key = f"{plate_label.upper()}::{cid.lower()}"
+        if plate_cid_key in seen_construct_ids:
+            raise ValueError(
+                f"Duplicate construct_id `{cid}` on plate `{plate_label}` across wells `{seen_construct_ids[plate_cid_key]}` and `{norm_key}`."
+            )
+        seen_construct_ids[plate_cid_key] = norm_key
 
-        def _opt_finite(key: str, _entry: dict[str, Any] = entry, _well: str = norm_well) -> float | None:
+        def _opt_finite(key: str, _entry: dict[str, Any] = entry, _well: str = norm_key) -> float | None:
             val = _entry.get(key)
             if val is None or val == "":
                 return None
+            if isinstance(val, bool):
+                raise ValueError(f"Boolean value is not valid for numeric field `{key}` on well `{_well}`.")
             f = float(val)
             if not math.isfinite(f):
                 raise ValueError(f"Non-finite `{key}` value on well `{_well}`: {val!r}")
             return f
 
-        normalized_wells[norm_well] = {
+        raw_cds = entry.get("cds_bp")
+        if isinstance(raw_cds, bool):
+            raise ValueError(f"Boolean value is not valid for `cds_bp` on well `{norm_key}`.")
+        if raw_cds is None or raw_cds == "":
+            cds_bp_val: int | None = None
+        else:
+            f_cds = float(raw_cds)
+            if not math.isfinite(f_cds) or f_cds < 0:
+                raise ValueError(f"Invalid `cds_bp` value on well `{norm_key}`: {raw_cds!r}")
+            cds_bp_val = int(round(f_cds))
+
+        raw_orf = entry.get("orf_verified")
+        normalized_wells[norm_key] = {
             "well": norm_well,
+            "plate": plate_label,
             "construct_id": cid,
             "protein_sequence": str(entry.get("protein_sequence") or ""),
-            "cds_bp": entry.get("cds_bp"),
+            "cds_bp": cds_bp_val,
             "complexity_tier": entry.get("complexity_tier"),
+            "vector_name": entry.get("vector_name") or data.get("vector_name"),
+            "host": entry.get("host"),
+            "cai_score": _opt_finite("cai_score"),
+            "gc_pct": _opt_finite("gc_pct"),
+            "orf_verified": raw_orf if isinstance(raw_orf, bool) else None,
             "predicted_kd_nm": _opt_finite("predicted_kd_nm"),
             "predicted_ic50_nm": _opt_finite("predicted_ic50_nm"),
             "predicted_tm_c": _opt_finite("predicted_tm_c"),
@@ -218,9 +284,11 @@ def parse_seqclone_plate_map(
         }
 
     return {
-        "schema": "seqclone_plate_map_v1",
+        "schema": schema_val,
         "plate_format": plate_format,
-        "plate_name": str(data.get("plate_name") or "Plate_01"),
+        "plate_name": default_plate_name,
+        "num_plates": len(distinct_plates),
+        "plate_names": sorted(distinct_plates),
         "target_structure": data.get("target_structure"),
         "wells": normalized_wells,
     }
@@ -235,6 +303,16 @@ def _severity_merge(statuses: list[str]) -> Literal["PASS", "WARN", "FAIL", "UNM
     if "WARN" in clean:
         return "WARN"
     return "PASS"
+
+
+def _kd_usable_for_downstream(c: dict[str, Any]) -> bool:
+    """Return True if construct `kd_nm` is a valid point estimate (steady_state/equilibrium immune to k_off censoring)."""
+    val = c.get("kd_nm")
+    if val is None or not math.isfinite(float(val)) or float(val) <= 0.0:
+        return False
+    if c.get("kd_method") in ("steady_state", "equilibrium"):
+        return True
+    return bool(c.get("k_off_identifiable", True)) and c.get("k_off_status") not in ("below_limit", "drift", "no_convergence")
 
 
 def _compute_calibration(constructs: list[dict[str, Any]], metric: str = "auto") -> dict[str, Any]:
@@ -256,11 +334,12 @@ def _compute_calibration(constructs: list[dict[str, Any]], metric: str = "auto")
         out = []
         for c in constructs:
             pred_log = _pred_affinity_log(c, prefer_ic50=False)
-            meas_nm = c.get("kd_nm") if c.get("k_off_identifiable", True) else None
+            meas_nm = c.get("kd_nm") if _kd_usable_for_downstream(c) else None
             if meas_nm is not None and float(meas_nm) > 0 and pred_log is not None:
                 out.append(
                     {
                         "construct_id": c["construct_id"],
+                        "plate": c.get("plate"),
                         "well": c.get("well"),
                         "measured_source": "kd",
                         "predicted": round(pred_log, 4),
@@ -279,6 +358,7 @@ def _compute_calibration(constructs: list[dict[str, Any]], metric: str = "auto")
                 out.append(
                     {
                         "construct_id": c["construct_id"],
+                        "plate": c.get("plate"),
                         "well": c.get("well"),
                         "measured_source": "xc50",
                         "predicted": round(pred_log, 4),
@@ -295,6 +375,7 @@ def _compute_calibration(constructs: list[dict[str, Any]], metric: str = "auto")
                 out.append(
                     {
                         "construct_id": c["construct_id"],
+                        "plate": c.get("plate"),
                         "well": c.get("well"),
                         "measured_source": "tm",
                         "predicted": round(float(c["predicted_tm_c"]), 3),
@@ -363,7 +444,7 @@ def _extract_residue_overlays(constructs: list[dict[str, Any]]) -> list[dict[str
     wt_tm = wt_cand.get("tm_c") if wt_cand else None
     wt_pkd = (
         (9.0 - math.log10(float(wt_cand["kd_nm"])))
-        if (wt_cand and wt_cand.get("kd_nm") and wt_cand.get("k_off_identifiable", True) and float(wt_cand["kd_nm"]) > 0)
+        if (wt_cand and _kd_usable_for_downstream(wt_cand))
         else None
     )
     wt_pic50 = (
@@ -379,7 +460,7 @@ def _extract_residue_overlays(constructs: list[dict[str, Any]]) -> list[dict[str
             continue
         cur_pkd = (
             (9.0 - math.log10(float(c["kd_nm"])))
-            if (c.get("kd_nm") and c.get("k_off_identifiable", True) and float(c["kd_nm"]) > 0)
+            if _kd_usable_for_downstream(c)
             else None
         )
         cur_pic50 = (
@@ -419,9 +500,15 @@ def _blank_construct(cid: str, well: str | None) -> dict[str, Any]:
     return {
         "construct_id": cid,
         "well": well,
+        "plate": None,
         "protein_sequence": "",
         "cds_bp": None,
         "complexity_tier": None,
+        "vector_name": None,
+        "host": None,
+        "cai_score": None,
+        "gc_pct": None,
+        "orf_verified": None,
         "predicted_kd_nm": None,
         "predicted_ic50_nm": None,
         "predicted_tm_c": None,
@@ -433,13 +520,24 @@ def _blank_construct(cid: str, well: str | None) -> dict[str, Any]:
         "kd_nm": None,
         "kd_nm_ci95": None,
         "kd_nm_upper_bound": None,
+        "kd_nm_replicates": None,
+        "kd_nm_range": None,
+        "replicate_n": None,
         "k_on_m_inv_s_inv": None,
         "k_off_s_inv": None,
         "k_off_identifiable": True,
+        "k_off_status": "unreported",
+        "kd_method": "unreported",
+        "kd_by_method": None,
+        "censor_reason": None,
+        "spr_recommended_model": None,
+        "spr_damkohler_number": None,
         "spr_qc": None,
         "tm_c": None,
         "tm_ci95_c": None,
+        "tm2_c": None,
         "t_onset_c": None,
+        "t_agg_c": None,
         "delta_tm_c": None,
         "thermal_qc": None,
         "xc50_nm": None,
@@ -448,6 +546,8 @@ def _blank_construct(cid: str, well: str | None) -> dict[str, Any]:
         "hill_slope": None,
         "fdr_q_value": None,
         "fdr_pass": None,
+        "lack_of_fit_p": None,
+        "hook_effect_detected": None,
         "elisa_qc": None,
         "monomer_pct": None,
         "hmw_pct": None,
@@ -455,6 +555,239 @@ def _blank_construct(cid: str, well: str | None) -> dict[str, Any]:
         "sec_qc": None,
         "qc_alarms": [],
         "overall_qc": "UNMEASURED",
+    }
+
+
+_VALID_KOFF_STATUSES = ("resolved", "below_limit", "drift", "no_convergence", "unreported")
+_VALID_KD_METHODS = ("kinetic", "steady_state", "equilibrium", "unreported")
+_KOFF_STATUS_PRIORITY: dict[str, int] = {
+    "no_convergence": 4,
+    "drift": 3,
+    "below_limit": 2,
+    "resolved": 1,
+    "unreported": 0,
+}
+
+
+def _round_sig(val: float, sig: int = 6) -> float:
+    """Round a finite float to `sig` significant digits without truncating sub-pM / femtomolar values to 0.0."""
+    f = float(val)
+    if f == 0.0 or not math.isfinite(f):
+        return f
+    return float(f"{f:.{sig}g}")
+
+
+def _round_sig_ci(ci: Any, sig: int = 6) -> list[float | None] | None:
+    if not isinstance(ci, list):
+        return None
+    out: list[float | None] = []
+    for item in ci:
+        if item is None:
+            out.append(None)
+        else:
+            f = float(item)
+            out.append(_round_sig(f, sig=sig) if math.isfinite(f) else None)
+    return out
+
+
+def _resolve_k_off_status(
+    kf: dict[str, Any],
+) -> Literal["resolved", "below_limit", "drift", "no_convergence", "unreported"]:
+    """Map an SPR/BLI kinetics result truthfully onto the 5-state FigMOL `k_off_status` enum.
+
+    `drift` is reserved strictly for drift-induced unidentifiable off-rate; mild baseline-drift WARN
+    with resolved dissociation stays in `qc_alarms` while `k_off_status` remains `resolved`.
+    """
+    p = kf.get("parameters") or {}
+    explicit = p.get("k_off_status") or kf.get("k_off_status")
+    if explicit in _VALID_KOFF_STATUSES:
+        return explicit
+
+    alarms = kf.get("qc_alarms") or []
+    drift_fail = any(al.get("code") == "BASELINE_DRIFT" and al.get("severity") == "FAIL" for al in alarms)
+    drift_warn = any(al.get("code") == "BASELINE_DRIFT" and al.get("severity") == "WARN" for al in alarms)
+    flat_fail = any(al.get("code") == "FLAT_DISSOCIATION_KOFF_UNIDENTIFIABLE" for al in alarms)
+    converged = p.get("converged", True)
+    ident = bool(p.get("k_off_identifiable", True))
+
+    if converged is False:
+        return "no_convergence"
+    if drift_fail or (drift_warn and not ident and not flat_fail):
+        return "drift"
+    if flat_fail or not ident:
+        return "below_limit"
+    raw_koff = p.get("k_off_s_inv")
+    if raw_koff is not None and math.isfinite(float(raw_koff)) and float(raw_koff) > 0.0:
+        return "resolved"
+    raw_kd = p.get("kd_nm")
+    if raw_kd is not None and math.isfinite(float(raw_kd)) and float(raw_kd) > 0.0 and ident:
+        return "resolved"
+    return "unreported"
+
+
+def _resolve_kd_method(
+    kf: dict[str, Any],
+) -> Literal["kinetic", "steady_state", "equilibrium", "unreported"]:
+    """Map an SPR/BLI kinetics result truthfully onto the 4-state FigMOL `kd_method` enum."""
+    p = kf.get("parameters") or {}
+    explicit = p.get("kd_method") or kf.get("kd_method")
+    if explicit in _VALID_KD_METHODS:
+        return explicit
+
+    model_id = str(kf.get("selected_model") or kf.get("recommended_model") or "").lower()
+    if "steady" in model_id:
+        return "steady_state"
+    if "equil" in model_id:
+        return "equilibrium"
+    has_kinetic_evidence = bool(
+        model_id
+        or kf.get("assay_type") == "spr_bli_kinetics"
+        or any(p.get(k) is not None for k in ("kd_nm", "kd_nm_upper_bound", "k_on_m_inv_s_inv", "k_off_s_inv"))
+    )
+    return "kinetic" if has_kinetic_evidence else "unreported"
+
+
+def _resolve_spr_censor_reason(kf: dict[str, Any], k_off_status: str, ident: bool) -> str | None:
+    p = kf.get("parameters") or {}
+    explicit = p.get("censor_reason") or kf.get("censor_reason")
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    if k_off_status == "no_convergence":
+        return "kinetic_fit_no_convergence"
+    if not ident:
+        if k_off_status == "drift":
+            return "upward_dissociation_baseline_drift"
+        return "k_off_below_5pct_dissociation_limit"
+    return None
+
+
+def _summarize_single_method_kinetics(
+    kfs: list[dict[str, Any]],
+    method: Literal["kinetic", "steady_state", "equilibrium", "unreported"],
+) -> dict[str, Any]:
+    """Aggregate replicates sharing one `kd_method`, preserving valid observations and avoiding anti-conservative bounds."""
+    is_kinetic_method = method in ("kinetic", "unreported")
+    valid_kd_vals: list[float] = []
+    below_limit_bounds: list[float] = []
+    kon_vals: list[float] = []
+    koff_vals: list[float] = []
+    statuses_koff: list[Literal["resolved", "below_limit", "drift", "no_convergence", "unreported"]] = []
+    censor_reasons: list[str] = []
+    extra_alarms: list[str] = []
+    n_below_limit = 0
+    n_drift = 0
+    n_noconv = 0
+    last_valid_ci: list[float | None] | None = None
+
+    for kf in kfs:
+        p = kf.get("parameters") or {}
+        k_status = _resolve_k_off_status(kf)
+        statuses_koff.append(k_status)
+        converged = (p.get("converged", True) is not False) and (k_status != "no_convergence")
+
+        if is_kinetic_method:
+            koff_ok = bool(p.get("k_off_identifiable", True)) and k_status not in ("below_limit", "drift", "no_convergence")
+            kd_usable = converged and koff_ok
+        else:
+            # steady_state / equilibrium K_D is independent of k_off identifiability!
+            kd_usable = converged
+
+        if not converged:
+            n_noconv += 1
+            if "SPR:REPLICATE_NO_CONVERGENCE" not in extra_alarms:
+                extra_alarms.append("SPR:REPLICATE_NO_CONVERGENCE")
+        elif is_kinetic_method and k_status == "below_limit":
+            n_below_limit += 1
+            if p.get("kd_nm_upper_bound") is not None and math.isfinite(float(p["kd_nm_upper_bound"])) and float(p["kd_nm_upper_bound"]) > 0.0:
+                below_limit_bounds.append(float(p["kd_nm_upper_bound"]))
+        elif is_kinetic_method and k_status == "drift":
+            n_drift += 1
+
+        if kd_usable:
+            extra_reps = p.get("kd_nm_replicates")
+            if isinstance(extra_reps, list):
+                for rv in extra_reps:
+                    if rv is not None and math.isfinite(float(rv)) and float(rv) > 0.0:
+                        valid_kd_vals.append(float(rv))
+            elif p.get("kd_nm") is not None and math.isfinite(float(p["kd_nm"])) and float(p["kd_nm"]) > 0.0:
+                valid_kd_vals.append(float(p["kd_nm"]))
+                last_valid_ci = _round_sig_ci(p.get("kd_nm_ci95"))
+
+        if p.get("k_on_m_inv_s_inv") is not None and math.isfinite(float(p["k_on_m_inv_s_inv"])) and float(p["k_on_m_inv_s_inv"]) > 0.0:
+            kon_vals.append(float(p["k_on_m_inv_s_inv"]))
+        if kd_usable and p.get("k_off_s_inv") is not None and math.isfinite(float(p["k_off_s_inv"])) and float(p["k_off_s_inv"]) > 0.0:
+            koff_vals.append(float(p["k_off_s_inv"]))
+
+        cr = _resolve_spr_censor_reason(kf, k_status, kd_usable)
+        if cr and cr not in censor_reasons:
+            censor_reasons.append(cr)
+
+    has_valid = len(valid_kd_vals) > 0
+    has_censor_or_drift = (n_below_limit > 0) or (n_drift > 0)
+    rounded_reps = [_round_sig(v) for v in valid_kd_vals] if has_valid else None
+    kd_range = [min(rounded_reps), max(rounded_reps)] if (rounded_reps and len(rounded_reps) >= 2) else None
+    geom_kd = (
+        rounded_reps[0]
+        if (rounded_reps and len(rounded_reps) == 1)
+        else (_round_sig(math.exp(sum(math.log(v) for v in valid_kd_vals) / len(valid_kd_vals))) if has_valid else None)
+    )
+
+    if has_valid and not has_censor_or_drift:
+        # All valid (or valid + technical no_convergence: preserve converged observation, flag noconv!)
+        kd_out = geom_kd
+        kd_ci_out = last_valid_ci if (len(valid_kd_vals) == 1 and n_noconv == 0) else None
+        kd_ub_out = None
+        k_off_ident_out = True if is_kinetic_method else all(bool((kf.get("parameters") or {}).get("k_off_identifiable", False)) for kf in kfs)
+        koff_status_out: Literal["resolved", "below_limit", "drift", "no_convergence", "unreported"] = (
+            "resolved" if is_kinetic_method else max(statuses_koff, key=lambda st: _KOFF_STATUS_PRIORITY[st])
+        )
+        koff_out = (
+            _round_sig(math.exp(sum(math.log(v) for v in koff_vals) / len(koff_vals)))
+            if koff_vals
+            else None
+        )
+    elif has_valid and has_censor_or_drift:
+        # Mixed valid + below_limit/drift: NEVER drop valid observations into None, NEVER fabricate anti-conservative bound!
+        kd_out = None
+        kd_ci_out = None
+        kd_ub_out = None
+        k_off_ident_out = False
+        koff_status_out = max(statuses_koff, key=lambda st: _KOFF_STATUS_PRIORITY[st])
+        koff_out = None
+        if "mixed_resolved_and_censored_replicates" not in censor_reasons:
+            censor_reasons.insert(0, "mixed_resolved_and_censored_replicates")
+        if "SPR:MIXED_CENSORED_REPLICATES" not in extra_alarms:
+            extra_alarms.append("SPR:MIXED_CENSORED_REPLICATES")
+    else:
+        # Zero valid observations: emit kd_nm_upper_bound ONLY when k_off_status == "below_limit" (never drift/no_convergence!)
+        kd_out = None
+        kd_ci_out = None
+        k_off_ident_out = False
+        koff_status_out = max(statuses_koff, key=lambda st: _KOFF_STATUS_PRIORITY[st])
+        kd_ub_out = _round_sig(max(below_limit_bounds)) if (koff_status_out == "below_limit" and below_limit_bounds) else None
+        koff_out = None
+
+    kon_out = (
+        _round_sig(math.exp(sum(math.log(v) for v in kon_vals) / len(kon_vals)))
+        if kon_vals
+        else None
+    )
+    rep_n = max(len(kfs), len(valid_kd_vals)) if (has_valid and not has_censor_or_drift and n_noconv == 0) else len(kfs)
+
+    return {
+        "kd_nm": kd_out,
+        "kd_nm_ci95": kd_ci_out,
+        "kd_nm_upper_bound": kd_ub_out,
+        "kd_nm_replicates": rounded_reps,
+        "kd_nm_range": kd_range,
+        "replicate_n": rep_n,
+        "k_on_m_inv_s_inv": kon_out,
+        "k_off_s_inv": koff_out,
+        "k_off_identifiable": k_off_ident_out,
+        "k_off_status": koff_status_out,
+        "kd_method": method,
+        "censor_reason": "; ".join(censor_reasons) if censor_reasons else None,
+        "extra_alarms": extra_alarms,
     }
 
 
@@ -468,22 +801,37 @@ def build_figmol_wetlab_overlay(
     calibration_metric: str = "auto",
 ) -> dict[str, Any]:
     """Join SeqClone plate coordinates with fitted wet-lab assays and validate via FigMolWetlabOverlayModel."""
-    by_construct: dict[str, dict[str, Any]] = {}
-    well_to_cid: dict[str, str] = {}
+    by_record_key: dict[str, dict[str, Any]] = {}
+    cid_to_record_keys: dict[str, list[str]] = {}
+    qualified_well_to_rec_key: dict[str, str] = {}
+    bare_well_candidates: dict[str, list[str]] = {}
     plate_fmt = 96
 
     if plate_map:
         plate_fmt = 384 if int(plate_map.get("plate_format") or 96) == 384 else 96
-        for well_id, w in (plate_map.get("wells") or {}).items():
-            norm_w = str(well_id).strip().upper()
+        for well_key, w in (plate_map.get("wells") or {}).items():
+            norm_w = str(w.get("well") or well_key).strip().upper()
+            plate_lbl = str(w.get("plate") or plate_map.get("plate_name") or "Plate_01").strip()
             cid = str(w["construct_id"])
-            well_to_cid[norm_w] = cid
+            rec_key = f"{plate_lbl.upper()}:{norm_w}"
+            qualified_well_to_rec_key[rec_key] = rec_key
+            wk_up = str(well_key).strip().upper()
+            if ":" in wk_up:
+                qualified_well_to_rec_key[wk_up] = rec_key
+            bare_well_candidates.setdefault(norm_w, []).append(rec_key)
+            cid_to_record_keys.setdefault(cid.lower(), []).append(rec_key)
             rec = _blank_construct(cid, norm_w)
             rec.update(
                 {
+                    "plate": plate_lbl,
                     "protein_sequence": w.get("protein_sequence", ""),
                     "cds_bp": w.get("cds_bp"),
                     "complexity_tier": w.get("complexity_tier"),
+                    "vector_name": w.get("vector_name"),
+                    "host": w.get("host"),
+                    "cai_score": w.get("cai_score"),
+                    "gc_pct": w.get("gc_pct"),
+                    "orf_verified": w.get("orf_verified"),
                     "predicted_kd_nm": w.get("predicted_kd_nm"),
                     "predicted_ic50_nm": w.get("predicted_ic50_nm"),
                     "predicted_tm_c": w.get("predicted_tm_c"),
@@ -494,58 +842,141 @@ def build_figmol_wetlab_overlay(
                     "chain_id": str(w.get("chain_id") or "B"),
                 }
             )
-            by_construct[cid] = rec
+            by_record_key[rec_key] = rec
 
-    def _resolve_record(sample_id: str, well: str | None = None) -> dict[str, Any]:
-        """Well-first, exact construct_id second, case-insensitive third join."""
+    unambiguous_bare_well_to_rec_key: dict[str, str] = {
+        w: rkeys[0] for w, rkeys in bare_well_candidates.items() if len(rkeys) == 1
+    }
+
+    def _resolve_record(sample_id: str, well: str | None = None, plate: str | None = None) -> dict[str, Any]:
+        """Collision-free resolution: qualified Plate:Well -> unique construct_id -> unambiguous bare well."""
         sid = str(sample_id).strip()
         w_norm = str(well).strip().upper() if well else None
-        if w_norm and w_norm in well_to_cid:
-            return by_construct[well_to_cid[w_norm]]
-        if sid in by_construct:
-            return by_construct[sid]
-        # Also allow sample_id itself to be a well coordinate (e.g. "A1")
-        if sid.upper() in well_to_cid:
-            return by_construct[well_to_cid[sid.upper()]]
+        p_norm = str(plate).strip().upper() if plate else None
+
+        if w_norm and ":" in w_norm and w_norm in qualified_well_to_rec_key:
+            return by_record_key[qualified_well_to_rec_key[w_norm]]
+        if p_norm and w_norm and f"{p_norm}:{w_norm}" in qualified_well_to_rec_key:
+            return by_record_key[qualified_well_to_rec_key[f"{p_norm}:{w_norm}"]]
+
         low = sid.lower()
-        for existing_id, rec in by_construct.items():
-            if existing_id.lower() == low:
-                return rec
-        rec = _blank_construct(sid, w_norm)
-        by_construct[sid] = rec
-        if w_norm:
-            well_to_cid[w_norm] = sid
+        matching_keys = cid_to_record_keys.get(low) or []
+        if len(matching_keys) == 1:
+            return by_record_key[matching_keys[0]]
+        if len(matching_keys) > 1 and w_norm:
+            # Disambiguate multi-plate replicate construct_id using its well if only one matches
+            by_w = [rk for rk in matching_keys if by_record_key[rk].get("well") == w_norm]
+            if len(by_w) == 1:
+                return by_record_key[by_w[0]]
+
+        if w_norm and w_norm in unambiguous_bare_well_to_rec_key:
+            return by_record_key[unambiguous_bare_well_to_rec_key[w_norm]]
+        if sid.upper() in unambiguous_bare_well_to_rec_key:
+            return by_record_key[unambiguous_bare_well_to_rec_key[sid.upper()]]
+
+        bare_w = w_norm.rsplit(":", 1)[-1] if (w_norm and ":" in w_norm) else w_norm
+        unplated_key = f"UNPLATED::{sid.lower()}"
+        if unplated_key in by_record_key:
+            return by_record_key[unplated_key]
+        rec = _blank_construct(sid, bare_w)
+        if plate:
+            rec["plate"] = str(plate)
+        by_record_key[unplated_key] = rec
+        cid_to_record_keys.setdefault(low, []).append(unplated_key)
         return rec
 
+    spr_grouped: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
     for kf in kinetics_fits or []:
         rec = _resolve_record(str(kf.get("sample_id") or "SPR_Sample"), well=kf.get("well"))
-        p = kf.get("parameters") or {}
-        ident = bool(p.get("k_off_identifiable", True))
-        rec["k_off_identifiable"] = ident
-        if ident and p.get("kd_nm") is not None:
-            rec["kd_nm"] = round(float(p["kd_nm"]), 4)
-            rec["kd_nm_ci95"] = p.get("kd_nm_ci95")
-            rec["kd_nm_upper_bound"] = None
-            rec["k_off_s_inv"] = p.get("k_off_s_inv")
+        entry = spr_grouped.setdefault(id(rec), (rec, []))
+        entry[1].append(kf)
+
+    for rec, kfs in spr_grouped.values():
+        spr_qcs: list[str] = []
+        methods_grouped: dict[Literal["kinetic", "steady_state", "equilibrium", "unreported"], list[dict[str, Any]]] = {}
+        for kf in kfs:
+            m = _resolve_kd_method(kf)
+            methods_grouped.setdefault(m, []).append(kf)
+            if kf.get("qc_status") in ("PASS", "WARN", "FAIL"):
+                spr_qcs.append(str(kf["qc_status"]))
+            for al in kf.get("qc_alarms") or []:
+                if al.get("severity") in ("WARN", "FAIL"):
+                    tag = f"SPR:{al['code']}"
+                    if tag not in rec["qc_alarms"]:
+                        rec["qc_alarms"].append(tag)
+
+        last_kf = kfs[-1]
+        last_p = last_kf.get("parameters") or {}
+
+        if len(methods_grouped) == 1:
+            single_method: Literal["kinetic", "steady_state", "equilibrium", "unreported"] = next(
+                iter(methods_grouped.keys())
+            )
+            agg = _summarize_single_method_kinetics(kfs, single_method)
+            rec["kd_nm"] = agg["kd_nm"]
+            rec["kd_nm_ci95"] = agg["kd_nm_ci95"]
+            rec["kd_nm_upper_bound"] = agg["kd_nm_upper_bound"]
+            rec["kd_nm_replicates"] = agg["kd_nm_replicates"]
+            rec["kd_nm_range"] = agg["kd_nm_range"]
+            rec["replicate_n"] = agg["replicate_n"]
+            rec["k_on_m_inv_s_inv"] = agg["k_on_m_inv_s_inv"]
+            rec["k_off_s_inv"] = agg["k_off_s_inv"]
+            rec["k_off_identifiable"] = agg["k_off_identifiable"]
+            rec["k_off_status"] = agg["k_off_status"]
+            rec["kd_method"] = agg["kd_method"]
+            rec["kd_by_method"] = None
+            rec["censor_reason"] = agg["censor_reason"]
+            for tag in agg["extra_alarms"]:
+                if tag not in rec["qc_alarms"]:
+                    rec["qc_alarms"].append(tag)
         else:
+            # Heterogeneous kd_methods (e.g. kinetic + steady_state): NEVER silently pool or relabel!
+            per_method: dict[str, dict[str, Any]] = {}
+            all_koff_statuses: list[Literal["resolved", "below_limit", "drift", "no_convergence", "unreported"]] = []
+            for m_key, m_kfs in methods_grouped.items():
+                agg_m = _summarize_single_method_kinetics(m_kfs, m_key)
+                all_koff_statuses.append(agg_m["k_off_status"])
+                for tag in agg_m["extra_alarms"]:
+                    if tag not in rec["qc_alarms"]:
+                        rec["qc_alarms"].append(tag)
+                per_method[m_key] = {
+                    "kd_nm": agg_m["kd_nm"],
+                    "kd_nm_upper_bound": agg_m["kd_nm_upper_bound"],
+                    "kd_nm_replicates": agg_m["kd_nm_replicates"],
+                    "kd_nm_range": agg_m["kd_nm_range"],
+                    "replicate_n": agg_m["replicate_n"],
+                    "k_off_status": agg_m["k_off_status"],
+                    "censor_reason": agg_m["censor_reason"],
+                }
+            if "SPR:HETEROGENEOUS_KD_METHODS" not in rec["qc_alarms"]:
+                rec["qc_alarms"].append("SPR:HETEROGENEOUS_KD_METHODS")
+            spr_qcs.append("WARN")
             rec["kd_nm"] = None
             rec["kd_nm_ci95"] = None
-            rec["kd_nm_upper_bound"] = (
-                round(float(p["kd_nm_upper_bound"]), 4) if p.get("kd_nm_upper_bound") is not None else None
-            )
+            rec["kd_nm_upper_bound"] = None
+            rec["kd_nm_replicates"] = None
+            rec["kd_nm_range"] = None
+            rec["replicate_n"] = len(kfs)
+            rec["k_on_m_inv_s_inv"] = None
             rec["k_off_s_inv"] = None
-        rec["k_on_m_inv_s_inv"] = p.get("k_on_m_inv_s_inv")
-        rec["spr_qc"] = kf.get("qc_status")
-        for al in kf.get("qc_alarms") or []:
-            if al.get("severity") in ("WARN", "FAIL"):
-                rec["qc_alarms"].append(f"SPR:{al['code']}")
+            rec["k_off_identifiable"] = False
+            rec["k_off_status"] = max(all_koff_statuses, key=lambda st: _KOFF_STATUS_PRIORITY[st])
+            rec["kd_method"] = "unreported"
+            rec["kd_by_method"] = per_method
+            rec["censor_reason"] = f"heterogeneous_kd_methods:{','.join(methods_grouped.keys())}"
+
+        rec["spr_recommended_model"] = last_kf.get("recommended_model") or last_kf.get("selected_model")
+        rec["spr_damkohler_number"] = last_p.get("damkohler_number")
+        rec["spr_qc"] = _severity_merge(spr_qcs) if spr_qcs else last_kf.get("qc_status")
 
     if thermal_fit:
         for s in thermal_fit.get("samples") or []:
             rec = _resolve_record(s["sample_id"], well=s.get("well"))
             rec["tm_c"] = s["tm_c"]
             rec["tm_ci95_c"] = s["tm_ci95_c"]
+            rec["tm2_c"] = s.get("tm2_c")
             rec["t_onset_c"] = s["t_onset_c"]
+            rec["t_agg_c"] = s.get("t_agg_c")
             rec["delta_tm_c"] = s.get("delta_tm_c")
             rec["thermal_qc"] = s["qc_status"]
             for al in s.get("qc_alarms") or []:
@@ -555,17 +986,32 @@ def build_figmol_wetlab_overlay(
     if dose_response_fit:
         for s in dose_response_fit.get("samples") or []:
             rec = _resolve_record(s["sample_id"], well=s.get("well"))
-            fdr_ok = bool(s["statistics"]["fdr_pass"])
-            rec["xc50_nm"] = round(float(s["xc50_nm"]), 4) if fdr_ok else None
-            rec["xc50_ci95_nm"] = s["xc50_ci95_nm"] if fdr_ok else None
+            st = s["statistics"]
+            fdr_eval = bool(st.get("fdr_evaluable", True))
+            fdr_ok = bool(st["fdr_pass"]) if fdr_eval else False
+            xc50_ident = bool(s.get("xc50_identifiable", True))
+            xc50_raw = s.get("xc50_nm")
+            can_report_xc50 = fdr_eval and fdr_ok and xc50_ident and (xc50_raw is not None)
+            rec["xc50_nm"] = _round_sig(float(xc50_raw)) if can_report_xc50 else None
+            rec["xc50_ci95_nm"] = s["xc50_ci95_nm"] if can_report_xc50 else None
             rec["xc50_metric"] = s["metric_name"]
-            rec["hill_slope"] = s["hill_slope"] if fdr_ok else None
-            rec["fdr_q_value"] = s["statistics"]["q_value_bh"]
-            rec["fdr_pass"] = fdr_ok
+            rec["hill_slope"] = s["hill_slope"] if can_report_xc50 else None
+            rec["fdr_q_value"] = st["q_value_bh"] if fdr_eval else None
+            rec["fdr_pass"] = fdr_ok if fdr_eval else None
+            rec["lack_of_fit_p"] = st.get("lack_of_fit_p")
+            rec["hook_effect_detected"] = bool((s.get("hook_effect") or {}).get("detected", False))
             rec["elisa_qc"] = s["qc_status"]
+            elisa_cr = (s.get("censoring") or {}).get("censor_reason")
+            if (not xc50_ident) and elisa_cr:
+                if rec["censor_reason"] is None:
+                    rec["censor_reason"] = str(elisa_cr)
+                elif str(elisa_cr) not in str(rec["censor_reason"]):
+                    rec["censor_reason"] = f"{rec['censor_reason']}; {elisa_cr}"
             for al in s.get("qc_alarms") or []:
                 if al.get("severity") in ("WARN", "FAIL"):
-                    rec["qc_alarms"].append(f"4PL:{al['code']}")
+                    tag = f"4PL:{al['code']}"
+                    if tag not in rec["qc_alarms"]:
+                        rec["qc_alarms"].append(tag)
 
     if sec_fit:
         for s in sec_fit.get("samples") or []:
@@ -579,7 +1025,7 @@ def build_figmol_wetlab_overlay(
                 if al.get("severity") in ("WARN", "FAIL"):
                     rec["qc_alarms"].append(f"SEC:{al['code']}")
 
-    constructs = list(by_construct.values())
+    constructs = list(by_record_key.values())
     for c in constructs:
         c["overall_qc"] = _severity_merge(
             [s for s in (c["spr_qc"], c["thermal_qc"], c["elisa_qc"], c["sec_qc"]) if s is not None]
@@ -621,22 +1067,33 @@ def build_figmol_wetlab_overlay(
 def render_summary_csv(overlay: dict[str, Any]) -> str:
     """Export formula-injection-safe CSV summary table covering all four assay modalities and QC flags."""
     cols = [
+        "plate",
         "well",
         "construct_id",
         "overall_qc",
         "kd_nm",
         "kd_nm_upper_bound",
+        "replicate_n",
         "k_on_m_inv_s_inv",
         "k_off_s_inv",
         "k_off_identifiable",
+        "k_off_status",
+        "kd_method",
+        "censor_reason",
+        "spr_recommended_model",
+        "spr_damkohler_number",
         "tm_c",
+        "tm2_c",
         "t_onset_c",
+        "t_agg_c",
         "delta_tm_c",
         "xc50_metric",
         "xc50_nm",
         "hill_slope",
         "fdr_q_value",
         "fdr_pass",
+        "lack_of_fit_p",
+        "hook_effect_detected",
         "monomer_pct",
         "hmw_pct",
         "lmw_pct",
@@ -675,31 +1132,73 @@ def render_methods_txt(overlay: dict[str, Any]) -> str:
         f"All wet-lab biophysical characterization curves were processed locally using AssayLink v{__version__} "
         "(MIT License; clean-room SciPy and lmfit implementation with zero GPL or proprietary binary dependencies). "
         "Open tabular instrument exports (CSV/TSV/XLSX) and Allotrope Simple Model (ASM) JSON datasets were ingested directly.\n\n"
-        "1. SPR / BLI Kinetics: Multi-concentration sensorgrams were fitted globally to an exact 1:1 Langmuir "
-        "association-dissociation model with a shared R_max parameter via nonlinear least squares in log10(k_on), "
-        "log10(k_off), and R_max space (lmfit trust-region reflective followed by Levenberg-Marquardt polishing). "
-        "95% confidence intervals were derived from the parameter covariance matrix and Student-t distribution, "
-        "propagating Cov(log10 k_on, log10 k_off) into K_D = k_off / k_on (suppressed whenever parameters hit bounds "
-        "or fail identifiability). Automated kinetic QC enforced the 5% dissociation-decay rule across qualifying "
-        "curves (reporting only censored upper bounds on k_off and K_D when decay < 5%), variable-projection "
-        "local-R_max dispersion (<= 1.25x), surface overload thresholds, two-sided K_D concentration bracketing "
-        "(min <= 0.5x K_D and max >= 2x K_D), and baseline drift checks.\n\n"
+        "1. SPR / BLI Kinetics: Multi-concentration sensorgrams were fitted globally across three mechanistic "
+        "models—exact 1:1 Langmuir, Mass-Transport-Limited (MTL; Biacore/Myszka surface-compartment ODE solved via "
+        "an exact closed-form Lambert-W / log-Newton implicit scheme parameterized by dimensionless Damköhler number "
+        "Da = k_on * R_max / k_t), and Two-State Conformational Change (exact 2x2 matrix exponential)—and compared via "
+        "Gaussian NLLS AICc/BIC with parsimony gating (ΔAICc >= 10, >= 5% RMSD reduction, and interior optimum). "
+        "95% confidence intervals were derived from covariance propagation and Student-t quantiles "
+        "(suppressed at active bounds or unidentifiable regimes). Automated QC enforced the 5% dissociation rule "
+        "(including model-coherent MTL (1+Da) and Two-State slow-eigenvalue censoring), active-model local-R_max "
+        "dispersion (<= 1.25x), surface overload, two-sided K_D bracketing, and drift.\n\n"
         "2. nanoDSF / DSF Thermal Stability: Dual-wavelength fluorescence ratios (F350/F330) were smoothed with a "
-        "Savitzky-Golay filter to extract model-free dR/dT melting peaks and fitted to a sloping-baseline two-state "
-        "Boltzmann unfolding model to obtain T_m, T_onset (1% unfolded fraction), and 95% confidence intervals.\n\n"
+        "Savitzky-Golay filter for model-free dR/dT peaks and compared between single-transition and dual-domain "
+        "(Fab + Fc, T_m1 < T_m2) two-state Boltzmann fits via AICc/BIC, alongside optional backreflection turbidity "
+        "T_agg aggregation onset detection and colloidal stability margin (T_agg - T_m1).\n\n"
         "3. ELISA / Cell-Viability Dose-Response: Titration curves were fitted to a 4-parameter logistic (4PL) "
         "model parameterized with non-negative span (top = bottom + span) in log10 concentration space to yield "
-        "IC50/EC50, Hill slope, and Top/Bottom asymptotes with 95% CIs. Curve significance against a flat null model "
-        "was evaluated via nested F-test with multi-variant Benjamini-Hochberg FDR correction (q < 0.05).\n\n"
-        "4. SEC-HPLC Purity: UV280 chromatograms underwent Asymmetric Least Squares (AsLS) baseline correction, "
-        "automated peak detection, and valley-to-valley perpendicular-drop trapezoidal integration (clamped at "
-        "salt_cutoff_x) to quantify HMW aggregate, Monomer, and LMW fragment area percentages (normalized to "
-        "detected peaks sum, with detected_area_fraction monitored against total chromatogram area >=98%), "
-        "alongside USP tailing and fronting/unresolved-shoulder QC.\n\n"
-        f"5. Dry-Wet Closed Loop: Plated construct metadata from SeqClone (`seqclone_plate_map_v1`) were joined "
-        f"(well-first) with experimental measurements ({r_txt}) and validated against `assaylink.figmol_wetlab_overlay.v1` "
-        "for FigMOL 3D structural mapping.\n"
+        "IC50/EC50, Hill slope, and 95% CIs. Curve significance was evaluated via nested F-test with Benjamini-Hochberg "
+        "FDR (q < 0.05), complemented by replicate Lack-of-Fit vs Pure-Error F-tests and high-dose Hook Effect "
+        "(non-monotonic prozone rebound) detection with automatic trimmed sensitivity refitting.\n\n"
+        "4. SEC-HPLC / SEC-MALS Purity: UV280 chromatograms underwent Asymmetric Least Squares (AsLS, sampling-density "
+        "invariant) or linear endpoint baseline correction, automated peak & -d²y/dx² unresolved-shoulder detection, "
+        "and clean-room Exponentially Modified Gaussian (EMG, overflow-free erfcx) / Gaussian peak deconvolution "
+        "(gated by AICc parsimony) with perpendicular-drop fallback to quantify HMW aggregate, Monomer, and LMW "
+        "fragment area percentages alongside USP tailing factor (T_f), theoretical plates (N), and adjacent-peak "
+        "resolution (R_s = 1.18 * ΔV_R / (FWHM_1 + FWHM_2)).\n\n"
+        f"5. Dry-Wet Closed Loop: Plated construct metadata from SeqClone (`seqclone_plate_map_v1` / `seqclone_plate_map_v2`) "
+        f"were joined collision-free with experimental measurements ({r_txt}) and validated against "
+        "`assaylink.figmol_wetlab_overlay.v1` (plus FigMOL drop-in `assay_link.json` sidecar) for 3D structural mapping.\n"
     )
+
+
+def build_figmol_triage_sidecar(overlay: dict[str, Any]) -> dict[str, Any]:
+    """Build a zero-config drop-in `assay_link.json` sidecar auto-ingested by FigMOL Studio's `triage_folder`."""
+    assays: list[dict[str, Any]] = []
+    for c in overlay.get("constructs") or []:
+        ic50_val = c.get("xc50_nm") if (c.get("xc50_metric") == "IC50" and c.get("fdr_pass")) else None
+        ec50_val = c.get("xc50_nm") if (c.get("xc50_metric") == "EC50" and c.get("fdr_pass")) else None
+        assays.append(
+            {
+                "candidate_id": c["construct_id"],
+                "plate": c.get("plate"),
+                "well": c.get("well"),
+                "kd_nm": c.get("kd_nm"),
+                "kd_nm_upper_bound": c.get("kd_nm_upper_bound"),
+                "kd_nm_replicates": c.get("kd_nm_replicates"),
+                "kd_nm_range": c.get("kd_nm_range"),
+                "replicate_n": c.get("replicate_n"),
+                "k_off_status": c.get("k_off_status", "unreported"),
+                "kd_method": c.get("kd_method", "unreported"),
+                "kd_by_method": c.get("kd_by_method"),
+                "censor_reason": c.get("censor_reason"),
+                "ic50_nm": ic50_val,
+                "ec50_nm": ec50_val,
+                "tm_c": c.get("tm_c"),
+                "tm2_c": c.get("tm2_c"),
+                "t_agg_c": c.get("t_agg_c"),
+                "monomer_pct": c.get("monomer_pct"),
+                "spr_model": c.get("spr_recommended_model"),
+                "assay_status": c.get("overall_qc"),
+                "assay_note": "; ".join(c.get("qc_alarms") or []),
+            }
+        )
+    return {
+        "schema": "assaylink.figmol_sidecar.v1",
+        "assaylink_version": overlay.get("assaylink_version", __version__),
+        "plate_name": overlay.get("plate_name"),
+        "assays": assays,
+    }
 
 
 def export_bridge_bundle(
@@ -709,18 +1208,24 @@ def export_bridge_bundle(
     stem: str = "assaylink",
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Write validated `wetlab_overlay.json`, `calibration_scatter.svg`, `assaylink_summary.csv`, and `methods.txt`."""
+    """Write validated `wetlab_overlay.json`, FigMOL drop-in `assay_link.json`, calibration SVG, CSV & methods.txt."""
     validated = FigMolWetlabOverlayModel.model_validate(overlay).model_dump(by_alias=True)
     out_dir = validate_safe_path(output_dir, allow_dir=True, base_dir=base_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     safe_stem = validate_safe_stem(stem, fallback="assaylink")
 
     overlay_path = safe_child_path(out_dir, f"{safe_stem}_wetlab_overlay.json")
+    sidecar_path = safe_child_path(out_dir, "assay_link.json")
     csv_path = safe_child_path(out_dir, f"{safe_stem}_summary.csv")
     svg_path = safe_child_path(out_dir, f"{safe_stem}_calibration_scatter.svg")
     methods_path = safe_child_path(out_dir, f"{safe_stem}_methods.txt")
 
     overlay_path.write_text(json.dumps(validated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    sidecar_path.write_text(
+        json.dumps(build_figmol_triage_sidecar(validated), indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     csv_path.write_text(render_summary_csv(validated), encoding="utf-8", newline="\n")
     svg_path.write_text(render_calibration_svg(validated), encoding="utf-8", newline="\n")
     methods_path.write_text(render_methods_txt(validated), encoding="utf-8", newline="\n")
@@ -728,6 +1233,7 @@ def export_bridge_bundle(
     return {
         "output_dir": str(out_dir),
         "wetlab_overlay_json": str(overlay_path),
+        "figmol_sidecar_json": str(sidecar_path),
         "summary_csv": str(csv_path),
         "calibration_scatter_svg": str(svg_path),
         "methods_txt": str(methods_path),

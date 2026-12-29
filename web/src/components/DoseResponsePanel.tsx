@@ -1,7 +1,25 @@
 import { type ChangeEvent, useMemo, useRef, useState } from 'react';
 import { Activity, Download, Upload } from 'lucide-react';
-import { assaylinkApi, DoseResponseBatchResult, downloadTextFile } from '../api/client';
-import { fmtSci, QcAlarmList, QcPill, SERIES_PALETTE } from './QcBadge';
+import { assaylinkApi, DoseResponseBatchResult, DoseResponseSampleResult, downloadTextFile } from '../api/client';
+import { arrayExtent, fmtSci, QcAlarmList, QcPill, SERIES_PALETTE } from './QcBadge';
+
+function formatPotencyLabel(s: DoseResponseSampleResult, includeMetric = true): string {
+  const isIdentifiable = s.xc50_identifiable !== false && s.xc50_nm !== null;
+  if (!isIdentifiable) {
+    const prefix = includeMetric ? `${s.metric_name} ` : '';
+    if (s.xc50_nm_lower_bound !== undefined && s.xc50_nm_lower_bound !== null) {
+      return `${prefix}≥ ${fmtSci(s.xc50_nm_lower_bound, 3)} nM (censored)`;
+    }
+    if (s.xc50_nm_upper_bound !== undefined && s.xc50_nm_upper_bound !== null) {
+      return `${prefix}≤ ${fmtSci(s.xc50_nm_upper_bound, 3)} nM (censored)`;
+    }
+    return includeMetric ? `${s.metric_name} censored` : 'Censored';
+  }
+  if (!s.statistics.fdr_pass) {
+    return includeMetric ? 'Inactive (FDR NS)' : 'Inactive';
+  }
+  return includeMetric ? `${s.metric_name} = ${fmtSci(s.xc50_nm, 3)} nM` : `${fmtSci(s.xc50_nm, 3)} nM`;
+}
 
 interface Props {
   lang: 'zh' | 'en';
@@ -14,6 +32,7 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
   const [busy, setBusy] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mode, setMode] = useState<'auto' | 'inhibition' | 'activation'>('auto');
+  const reqGenRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const focusSample = useMemo(() => {
@@ -21,34 +40,55 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
     return elisaData.samples.find((s) => s.sample_id === selectedId) ?? elisaData.samples[0];
   }, [elisaData, selectedId]);
 
-  const loadDemo = async () => {
+  const loadDemo = async (sampleName = 'sample_elisa_4pl_plate.csv') => {
+    const reqId = ++reqGenRef.current;
     setBusy(true);
     onError(null);
     try {
-      const txt = await assaylinkApi.getSample('sample_elisa_4pl_plate.csv');
-      const res = await assaylinkApi.fitDoseResponse({ text: txt, filename: 'sample_elisa_4pl_plate.csv', mode, is_demo: true });
+      const txt = await assaylinkApi.getSample(sampleName);
+      const res = await assaylinkApi.fitDoseResponse({ text: txt, filename: sampleName, mode, is_demo: true });
+      if (reqId !== reqGenRef.current) return;
       onElisaLoaded(res);
       setSelectedId(res.samples[0]?.sample_id ?? null);
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
+      if (reqId === reqGenRef.current) onError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (reqId === reqGenRef.current) setBusy(false);
+    }
+  };
+
+  const handleModeChange = async (nextMode: 'auto' | 'inhibition' | 'activation') => {
+    setMode(nextMode);
+    if (!elisaData) return;
+    const reqId = ++reqGenRef.current;
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await assaylinkApi.refitDoseResponse({ mode: nextMode });
+      if (reqId !== reqGenRef.current) return;
+      onElisaLoaded(res);
+    } catch (e) {
+      if (reqId === reqGenRef.current) onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === reqGenRef.current) setBusy(false);
     }
   };
 
   const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const reqId = ++reqGenRef.current;
     setBusy(true);
     onError(null);
     try {
-      const res = (await assaylinkApi.uploadFile('dose_response', file)) as DoseResponseBatchResult;
+      const res = (await assaylinkApi.uploadFile('dose_response', file, { mode })) as DoseResponseBatchResult;
+      if (reqId !== reqGenRef.current) return;
       onElisaLoaded(res);
       setSelectedId(res.samples[0]?.sample_id ?? null);
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      if (reqId === reqGenRef.current) onError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (reqId === reqGenRef.current) setBusy(false);
       e.target.value = '';
     }
   };
@@ -76,14 +116,28 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
     const pw = W - ml - mr;
     const resTop = mt + mainH + gap;
 
-    const allX = elisaData.samples.flatMap((s) => s.curve_grid.log10_conc_nm);
-    const allY = elisaData.samples.flatMap((s) => [...s.points.response, ...s.curve_grid.fitted]);
-    const xmin = Math.min(...allX);
-    const xmax = Math.max(...allX);
-    const ypad = Math.max(0.05, (Math.max(...allY) - Math.min(...allY)) * 0.12);
-    const ymin = Math.min(...allY) - ypad;
-    const ymax = Math.max(...allY) + ypad;
-    const rAbs = Math.max(Math.abs(Math.min(...focusSample.points.residuals)), Math.abs(Math.max(...focusSample.points.residuals)), 0.05) * 1.25;
+    let xmin = Infinity;
+    let xmax = -Infinity;
+    let yLo = Infinity;
+    let yHi = -Infinity;
+    for (const s of elisaData.samples) {
+      [xmin, xmax] = arrayExtent(s.curve_grid.log10_conc_nm, xmin, xmax);
+      [yLo, yHi] = arrayExtent(s.points.response, yLo, yHi);
+      [yLo, yHi] = arrayExtent(s.curve_grid.fitted, yLo, yHi);
+    }
+    if (!Number.isFinite(xmin) || !Number.isFinite(xmax)) {
+      xmin = -1;
+      xmax = 2;
+    }
+    if (!Number.isFinite(yLo) || !Number.isFinite(yHi)) {
+      yLo = 0;
+      yHi = 1;
+    }
+    const ypad = Math.max(0.05, (yHi - yLo) * 0.12);
+    const ymin = yLo - ypad;
+    const ymax = yHi + ypad;
+    const [rLo, rHi] = arrayExtent(focusSample.points.residuals, 0, 0);
+    const rAbs = Math.max(Math.abs(rLo), Math.abs(rHi), 0.05) * 1.25;
 
     const sx = (v: number) => ml + ((v - xmin) / Math.max(xmax - xmin, 1e-6)) * pw;
     const sy = (v: number) => mt + mainH - ((v - ymin) / Math.max(ymax - ymin, 1e-6)) * mainH;
@@ -112,9 +166,11 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
 
         <div className="flex flex-wrap items-center gap-2">
           <select
+            data-testid="elisa-mode-select"
+            disabled={busy}
             value={mode}
-            onChange={(e) => setMode(e.target.value as 'auto' | 'inhibition' | 'activation')}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200"
+            onChange={(e) => void handleModeChange(e.target.value as 'auto' | 'inhibition' | 'activation')}
+            className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 disabled:opacity-50"
           >
             <option value="auto">Auto (IC50/EC50)</option>
             <option value="inhibition">Inhibition (IC50)</option>
@@ -123,10 +179,18 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
           <button
             data-testid="elisa-load-demo"
             disabled={busy}
-            onClick={loadDemo}
+            onClick={() => loadDemo('sample_elisa_4pl_plate.csv')}
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white transition cursor-pointer"
           >
-            {lang === 'zh' ? '载入 6 变体 ELISA 样例 (含阴性对照)' : 'Load 6-Variant ELISA Demo'}
+            {lang === 'zh' ? '6 变体 ELISA 样例' : '6-Variant Plate'}
+          </button>
+          <button
+            data-testid="elisa-load-hook"
+            disabled={busy}
+            onClick={() => loadDemo('sample_elisa_hook_effect.csv')}
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 dark:bg-amber-950/60 dark:hover:bg-amber-950 dark:text-amber-300 dark:border-amber-800 transition cursor-pointer"
+          >
+            {lang === 'zh' ? 'Hook 钩状 + LOF 样例' : 'Hook + LOF Demo'}
           </button>
           <input ref={fileRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.json" onChange={handleUpload} className="hidden" />
           <button
@@ -153,7 +217,10 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
           <div className="xl:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                {focusSample.sample_id} · {focusSample.statistics.fdr_pass ? `${focusSample.metric_name} = ${fmtSci(focusSample.xc50_nm, 3)} nM` : 'Inactive (FDR NS)'} · Hill = {focusSample.hill_slope.toFixed(2)}
+                {focusSample.sample_id} · {formatPotencyLabel(focusSample, true)}
+                {focusSample.xc50_identifiable !== false && focusSample.xc50_nm !== null && focusSample.statistics.fdr_pass
+                  ? ` · Hill = ${focusSample.hill_slope.toFixed(2)}`
+                  : ''}
               </div>
               <span className="text-[11px] font-mono text-slate-500">
                 BH FDR significant: {elisaData.fdr_significant_count}/{elisaData.n_samples} (α={elisaData.fdr_alpha})
@@ -202,16 +269,19 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
               </text>
 
               {/* Focus IC50/EC50 CI shaded band */}
-              {focusSample.statistics.fdr_pass && focusSample.xc50_ci95_nm[0] && focusSample.xc50_ci95_nm[1] && (
-                <rect
-                  x={Math.max(chart.ml, chart.sx(Math.log10(focusSample.xc50_ci95_nm[0])))}
-                  y={chart.mt}
-                  width={Math.max(2, Math.min(chart.ml + chart.pw, chart.sx(Math.log10(focusSample.xc50_ci95_nm[1]))) - Math.max(chart.ml, chart.sx(Math.log10(focusSample.xc50_ci95_nm[0]))))}
-                  height={chart.mainH}
-                  fill="#0F766E"
-                  fillOpacity="0.12"
-                />
-              )}
+              {focusSample.statistics.fdr_pass &&
+                focusSample.xc50_identifiable !== false &&
+                focusSample.xc50_nm !== null &&
+                focusSample.xc50_ci95_nm[0] !== null &&
+                focusSample.xc50_ci95_nm[1] !== null &&
+                focusSample.xc50_ci95_nm[0] > 0 &&
+                focusSample.xc50_ci95_nm[1] > 0 &&
+                (() => {
+                  const x1 = Math.max(chart.ml, Math.min(chart.ml + chart.pw, chart.sx(Math.log10(focusSample.xc50_ci95_nm[0]!))));
+                  const x2 = Math.max(chart.ml, Math.min(chart.ml + chart.pw, chart.sx(Math.log10(focusSample.xc50_ci95_nm[1]!))));
+                  if (x2 <= x1 + 0.5) return null;
+                  return <rect x={x1} y={chart.mt} width={x2 - x1} height={chart.mainH} fill="#0F766E" fillOpacity="0.12" />;
+                })()}
 
               {elisaData.samples.map((s, idx) => {
                 const col = SERIES_PALETTE[idx % SERIES_PALETTE.length];
@@ -262,6 +332,20 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
                 <circle key={i} cx={chart.sx(lx)} cy={chart.sr(focusSample.points.residuals[i])} r="3" fill="#0F766E" fillOpacity="0.8" />
               ))}
             </svg>
+            {focusSample.hook_effect?.detected && (
+              <div className="mt-3 px-3 py-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-amber-900 dark:text-amber-200">
+                  {lang === 'zh'
+                    ? `高浓度钩状效应 (Hook/Prozone) 折返 ${focusSample.hook_effect.rebound_pct.toFixed(1)}%`
+                    : `High-dose Hook/Prozone rebound (${focusSample.hook_effect.rebound_pct.toFixed(1)}%)`}
+                </span>
+                {focusSample.hook_effect.hook_trimmed_xc50_nm !== null && (
+                  <span className="font-mono font-bold text-amber-800 dark:text-amber-300">
+                    Trimmed {focusSample.metric_name} = {fmtSci(focusSample.hook_effect.hook_trimmed_xc50_nm, 3)} nM
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="xl:col-span-5 space-y-4">
@@ -277,6 +361,7 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
                       <th className="py-1.5">IC50/EC50</th>
                       <th className="py-1.5">Hill</th>
                       <th className="py-1.5">BH q</th>
+                      <th className="py-1.5">LOF p</th>
                       <th className="py-1.5">QC</th>
                     </tr>
                   </thead>
@@ -291,15 +376,35 @@ export function DoseResponsePanel({ lang, elisaData, onElisaLoaded, onError }: P
                       >
                         <td className="py-1.5 font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                           <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: SERIES_PALETTE[idx % SERIES_PALETTE.length] }} />
-                          {s.sample_id}
+                          <span>{s.sample_id}</span>
+                          {s.hook_effect?.detected && (
+                            <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300 text-[9px] font-bold">
+                              HOOK
+                            </span>
+                          )}
                         </td>
                         <td className="py-1.5 font-mono">
-                          {s.statistics.fdr_pass ? `${fmtSci(s.xc50_nm, 3)} nM` : <span className="text-slate-400">Inactive</span>}
+                          {s.xc50_identifiable === false || s.xc50_nm === null ? (
+                            <span className="text-amber-700 dark:text-amber-400">{formatPotencyLabel(s, false)}</span>
+                          ) : s.statistics.fdr_pass ? (
+                            `${fmtSci(s.xc50_nm, 3)} nM`
+                          ) : (
+                            <span className="text-slate-400">Inactive</span>
+                          )}
                         </td>
                         <td className="py-1.5 font-mono">
-                          {s.statistics.fdr_pass ? s.hill_slope.toFixed(2) : <span className="text-slate-400">—</span>}
+                          {s.statistics.fdr_pass && s.xc50_identifiable !== false && s.xc50_nm !== null ? (
+                            s.hill_slope.toFixed(2)
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
                         </td>
-                        <td className="py-1.5 font-mono">{fmtSci(s.statistics.q_value_bh, 2)}</td>
+                        <td className="py-1.5 font-mono text-slate-500">{fmtSci(s.statistics.q_value_bh, 2)}</td>
+                        <td className={`py-1.5 font-mono ${s.statistics.lack_of_fit_significant ? 'text-amber-700 dark:text-amber-400 font-bold' : 'text-slate-500'}`}>
+                          {s.statistics.lack_of_fit_p !== undefined && s.statistics.lack_of_fit_p !== null
+                            ? fmtSci(s.statistics.lack_of_fit_p, 2)
+                            : '—'}
+                        </td>
                         <td className="py-1.5"><QcPill status={s.qc_status} size="xs" /></td>
                       </tr>
                     ))}

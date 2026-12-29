@@ -130,15 +130,28 @@ def test_nanodsf_thermal_recovery_and_multidomain_detection() -> None:
     assert all(s["goodness_of_fit"]["r_squared"] > 0.99 for s in res["samples"])
     assert all(s["qc_status"] == "PASS" for s in res["samples"])
 
-    # Synthetic bimodal two-domain unfolding trace -> MULTIDOMAIN_TRANSITION warning
+    # Synthetic bimodal two-domain unfolding trace:
+    # - Forced single-state warns MULTIDOMAIN_TRANSITION
+    # - Auto AICc resolves DUAL_DOMAIN_RESOLVED with Tm1~52°C and Tm2~74°C
     temps = np.arange(25.0, 95.5, 0.5)
     y_bimodal = (
         0.5 * evaluate_boltzmann_two_state(temps, 52.0, 1.5, 0.70, 0.0, 0.95, 0.0)
         + 0.5 * evaluate_boltzmann_two_state(temps, 74.0, 1.5, 0.70, 0.0, 0.95, 0.0)
     )
-    bi_res = fit_nanodsf_batch([{"sample_id": "IgG_DualDomain", "temperature_c": temps.tolist(), "ratio": y_bimodal.tolist()}])
-    codes = {a["code"] for a in bi_res["samples"][0]["qc_alarms"]}
-    assert "MULTIDOMAIN_TRANSITION" in codes
+    bi_single = fit_nanodsf_batch(
+        [{"sample_id": "IgG_DualDomain", "temperature_c": temps.tolist(), "ratio": y_bimodal.tolist()}],
+        model_selection="single",
+    )
+    assert "MULTIDOMAIN_TRANSITION" in {a["code"] for a in bi_single["samples"][0]["qc_alarms"]}
+
+    bi_auto = fit_nanodsf_batch(
+        [{"sample_id": "IgG_DualDomain", "temperature_c": temps.tolist(), "ratio": y_bimodal.tolist()}],
+        model_selection="auto",
+    )
+    assert bi_auto["samples"][0]["selected_model"] == "dual_domain_two_state"
+    assert bi_auto["samples"][0]["tm_c"] == pytest.approx(52.0, abs=0.25)
+    assert bi_auto["samples"][0]["tm2_c"] == pytest.approx(74.0, abs=0.25)
+    assert "DUAL_DOMAIN_RESOLVED" in {a["code"] for a in bi_auto["samples"][0]["qc_alarms"]}
 
 
 def test_elisa_4pl_and_benjamini_hochberg_fdr() -> None:

@@ -27,20 +27,44 @@ export function AssayLinkApp() {
   const [elisaData, setElisaData] = useState<DoseResponseBatchResult | null>(null);
   const [secData, setSecData] = useState<SecBatchResult | null>(null);
   const [bridgePkg, setBridgePkg] = useState<BridgePackageResult | null>(null);
+  const [calMetric, setCalMetric] = useState<'auto' | 'kd' | 'xc50' | 'tm'>('xc50');
+  const [sessionEpoch, setSessionEpoch] = useState(0);
 
   const initializedRef = useRef(false);
+  const sessionEpochRef = useRef(0);
+  const bridgeReqRef = useRef(0);
+  const bridgeAbortRef = useRef<AbortController | null>(null);
+
+  const bumpEpoch = useCallback(() => {
+    sessionEpochRef.current += 1;
+    setSessionEpoch(sessionEpochRef.current);
+    bridgeAbortRef.current?.abort();
+    bridgeAbortRef.current = null;
+    bridgeReqRef.current += 1;
+    return sessionEpochRef.current;
+  }, []);
 
   const refreshBridge = useCallback(async (metric: 'auto' | 'kd' | 'xc50' | 'tm' = 'auto') => {
+    const startEpoch = sessionEpochRef.current;
+    const reqId = ++bridgeReqRef.current;
+    bridgeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    bridgeAbortRef.current = ctrl;
     try {
-      const pkg = await assaylinkApi.buildBridgePackage(metric);
+      const pkg = await assaylinkApi.buildBridgePackage(metric, ctrl.signal);
+      if (reqId !== bridgeReqRef.current || startEpoch !== sessionEpochRef.current) return;
+      setCalMetric(metric);
       setBridgePkg(pkg);
+      setErrorMsg(null);
     } catch (e) {
+      if (ctrl.signal.aborted || reqId !== bridgeReqRef.current || startEpoch !== sessionEpochRef.current) return;
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   const handleResetSession = useCallback(async () => {
     setErrorMsg(null);
+    bumpEpoch();
     try {
       await assaylinkApi.resetSession();
       setSprData(null);
@@ -51,7 +75,7 @@ export function AssayLinkApp() {
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [bumpEpoch]);
 
   const runFullDemoPipeline = useCallback(async () => {
     setErrorMsg(null);
@@ -77,6 +101,7 @@ export function AssayLinkApp() {
       setThermalData(dsfRes);
       setElisaData(elisaRes);
       setSecData(secRes);
+      setCalMetric('xc50');
       const pkg = await assaylinkApi.buildBridgePackage('xc50');
       setBridgePkg(pkg);
     } catch (e) {
@@ -189,6 +214,12 @@ export function AssayLinkApp() {
             lang={lang}
             sprData={sprData}
             onSprLoaded={(r) => {
+              if (r.demo_cleared) {
+                setThermalData(null);
+                setElisaData(null);
+                setSecData(null);
+                setBridgePkg(null);
+              }
               setSprData(r);
               void refreshBridge('auto');
             }}
@@ -200,6 +231,12 @@ export function AssayLinkApp() {
             lang={lang}
             thermalData={thermalData}
             onThermalLoaded={(r) => {
+              if (r.demo_cleared) {
+                setSprData(null);
+                setElisaData(null);
+                setSecData(null);
+                setBridgePkg(null);
+              }
               setThermalData(r);
               void refreshBridge('tm');
             }}
@@ -211,6 +248,12 @@ export function AssayLinkApp() {
             lang={lang}
             elisaData={elisaData}
             onElisaLoaded={(r) => {
+              if (r.demo_cleared) {
+                setSprData(null);
+                setThermalData(null);
+                setSecData(null);
+                setBridgePkg(null);
+              }
               setElisaData(r);
               void refreshBridge('xc50');
             }}
@@ -221,7 +264,15 @@ export function AssayLinkApp() {
           <SecPurityPanel
             lang={lang}
             secData={secData}
+            sessionEpoch={sessionEpoch}
             onSecLoaded={(r) => {
+              if (r.demo_cleared) {
+                bumpEpoch();
+                setSprData(null);
+                setThermalData(null);
+                setElisaData(null);
+                setBridgePkg(null);
+              }
               setSecData(r);
               void refreshBridge('auto');
             }}
@@ -232,8 +283,17 @@ export function AssayLinkApp() {
           <BridgeHandoffPanel
             lang={lang}
             bridgePkg={bridgePkg}
+            calMetric={calMetric}
             onRunFullDemo={runFullDemoPipeline}
             onRefreshBridge={refreshBridge}
+            onPlateMapUploaded={(res) => {
+              if (res.demo_cleared) {
+                setSprData(null);
+                setThermalData(null);
+                setElisaData(null);
+                setSecData(null);
+              }
+            }}
             onError={setErrorMsg}
           />
         )}

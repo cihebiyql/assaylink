@@ -15,8 +15,9 @@ from typing import Any
 import numpy as np
 
 from assaylink.science.dose_response import evaluate_4pl
-from assaylink.science.kinetics import simulate_langmuir_1to1
-from assaylink.science.thermal import evaluate_boltzmann_two_state
+from assaylink.science.kinetics import simulate_langmuir_1to1, simulate_mtl_1to1
+from assaylink.science.sec import evaluate_emg_peak
+from assaylink.science.thermal import evaluate_boltzmann_dual_domain, evaluate_boltzmann_two_state
 
 SAMPLES_DIR = Path(__file__).resolve().parent
 
@@ -237,6 +238,112 @@ def generate_all_samples(target_dir: Path | None = None) -> dict[str, Path]:
     p6 = out / "sample_seqclone_plate_map.json"
     p6.write_text(json.dumps(plate_map, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     written["sample_seqclone_plate_map.json"] = p6
+
+    # 7. SPR Mass-Transport-Limited (MTL) Demo (true kon=2.0e6, koff=4.0e-3, Rmax=120 RU, kt=3.5e7 -> Da=6.86)
+    rng7 = np.random.default_rng(20261231)
+    concs_mtl = [0.0, 2.0, 6.0, 18.0, 54.0, 162.0]
+    buf7 = io.StringIO()
+    w7 = csv.writer(buf7, lineterminator="\n")
+    w7.writerow(["sample_id", "time_s", "concentration_nm", "response_ru", "phase"])
+    for c_nm in concs_mtl:
+        clean = simulate_mtl_1to1(t_spr, c_nm * 1e-9, 2.0e6, 4.0e-3, 120.0, 3.5e7, 0.0, 120.0)
+        noisy = clean + rng7.normal(0.0, 0.42, size=len(t_spr))
+        for tv, rv in zip(t_spr, noisy, strict=True):
+            phase = "baseline" if tv < 0.0 else ("association" if tv <= 120.0 else "dissociation")
+            w7.writerow(["Var_MTL_HighKon", f"{tv:.1f}", f"{c_nm:.2f}", f"{rv:.4f}", phase])
+    p7 = out / "sample_spr_mtl_transport.csv"
+    p7.write_text(buf7.getvalue(), encoding="utf-8", newline="\n")
+    written["sample_spr_mtl_transport.csv"] = p7
+
+    # 8. nanoDSF Dual-Domain mAb (Fab + Fc, Tm1 & Tm2) + Backreflection Scattering T_agg Demo
+    rng8 = np.random.default_rng(20261232)
+    mab_specs = [
+        # (sample_id, tm1, d12, k1, k2, a1, a2, tagg_center, agg_amp)
+        ("mAb_Lead_IgG1", 64.5, 14.7, 1.5, 1.4, 0.16, 0.19, 75.5, 95.0),
+        ("mAb_Thermostab_Fc", 68.2, 14.6, 1.5, 1.3, 0.17, 0.18, 80.5, 85.0),
+        ("mAb_ColloidalRisk", 65.0, 13.5, 1.6, 1.5, 0.16, 0.18, 59.5, 160.0),  # Premature T_agg < Tm1 - 3°C!
+    ]
+    buf8 = io.StringIO()
+    w8 = csv.writer(buf8, lineterminator="\n")
+    w8.writerow(["sample_id", "temp_c", "f350", "f330", "scattering"])
+    for sid, tm1, d12, k1, k2, a1, a2, tagg_mid, agg_amp in mab_specs:
+        ratio_true = evaluate_boltzmann_dual_domain(temps, tm1, d12, k1, k2, 0.72, -0.0004, a1, a2, -0.0003)
+        f330 = 4400.0 * np.exp(-0.0055 * (temps - 25.0)) + rng8.normal(0.0, 7.0, size=len(temps))
+        f350 = f330 * (ratio_true + rng8.normal(0.0, 0.0020, size=len(temps)))
+        scat_true = 12.0 + 0.04 * (temps - 25.0) + agg_amp / (1.0 + np.exp(-(temps - tagg_mid) / 1.4))
+        scat_obs = scat_true + rng8.normal(0.0, 0.45, size=len(temps))
+        for tv, v350, v330, sv in zip(temps, f350, f330, scat_obs, strict=True):
+            w8.writerow([sid, f"{tv:.1f}", f"{v350:.2f}", f"{v330:.2f}", f"{sv:.3f}"])
+    p8 = out / "sample_nanodsf_mab_dual_tm_tagg.csv"
+    p8.write_text(buf8.getvalue(), encoding="utf-8", newline="\n")
+    written["sample_nanodsf_mab_dual_tm_tagg.csv"] = p8
+
+    # 9. ELISA 4PL Hook Effect & Lack-of-Fit Demo (3 variants x 9 concentrations x 3 replicates)
+    rng9 = np.random.default_rng(20261233)
+    concs_hk = [0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 900.0]
+    log_hk = np.log10(np.array(concs_hk))
+    buf9 = io.StringIO()
+    w9 = csv.writer(buf9, lineterminator="\n")
+    w9.writerow(["sample_id", "well", "concentration_nm", "replicate", "od450"])
+
+    # Clean activation EC50 = 3.0 nM (passes LOF & no hook)
+    y_clean = evaluate_4pl(log_hk, np.log10(3.0), 1.1, 0.08, 2.35, mode="activation")
+    # Hook-effect prozone curve: activates with true EC50 = 3.0 nM up to 30 nM, then drops back >55% at 100-900 nM!
+    y_hook = y_clean - 1.55 / (1.0 + np.power(10.0, (np.log10(180.0) - log_hk) * 1.4))
+    # Biphasic / asymmetric Lack-of-Fit curve with tight replicate precision
+    y_lof = 0.08 + 1.15 / (1.0 + np.power(10.0, (np.log10(0.4) - log_hk) * 1.6)) + 1.10 / (1.0 + np.power(10.0, (np.log10(80.0) - log_hk) * 1.6))
+
+    for sid, well_id, y_curve, noise_sd in (
+        ("Var_Clean_4PL", "C1", y_clean, 0.025),
+        ("Var_Hook_Prozone", "C2", y_hook, 0.025),
+        ("Var_Biphasic_LOF", "C3", y_lof, 0.018),
+    ):
+        for c_val, yt in zip(concs_hk, y_curve, strict=True):
+            for rep in range(1, 4):
+                yo = max(0.01, float(yt + rng9.normal(0.0, noise_sd)))
+                w9.writerow([sid, well_id, f"{c_val:.3f}", rep, f"{yo:.4f}"])
+    p9 = out / "sample_elisa_hook_effect.csv"
+    p9.write_text(buf9.getvalue(), encoding="utf-8", newline="\n")
+    written["sample_elisa_hook_effect.csv"] = p9
+
+    # 10. SEC-HPLC EMG Overlapping HMW Shoulder Deconvolution Demo (Superdex 200 Increase 10/300)
+    rng10 = np.random.default_rng(20261234)
+    v_emg = np.arange(7.0, 19.01, 0.04)
+    buf10 = io.StringIO()
+    w10 = csv.writer(buf10, lineterminator="\n")
+    w10.writerow(["sample_id", "volume_ml", "uv280_mau"])
+    sec_emg_specs = [
+        # (sample_id, list of (area, mu, sigma, tau), baseline_slope)
+        # 1) High-purity right-tailing EMG mAb (Monomer=96.5%, HMW=2.0%, LMW=1.5%; N > 3000, R_s > 1.8 -> PASS)
+        (
+            "mAb_Monodisperse_EMG",
+            [(7.2, 10.75, 0.24, 0.06), (347.4, 12.35, 0.21, 0.09), (5.4, 14.35, 0.22, 0.05)],
+            0.18,
+        ),
+        # 2) Unresolved HMW dimer shoulder overlapping monomer (HMW=19.0% at 11.78 mL, Monomer=77.5% at 12.38 mL -> R_s < 1.0!)
+        (
+            "mAb_HMW_Shoulder_Deconv",
+            [(68.4, 11.78, 0.24, 0.07), (279.0, 12.38, 0.22, 0.09), (12.6, 14.25, 0.24, 0.06)],
+            0.26,
+        ),
+        # 3) High-tailing / partially clipped formulation stress sample (Monomer=88.5%, HMW=4.5%, LMW=7.0%, T_f > 1.85 -> WARN)
+        (
+            "mAb_Clipped_Tailing",
+            [(14.4, 10.65, 0.25, 0.08), (283.2, 12.32, 0.16, 0.36), (22.4, 14.35, 0.24, 0.07)],
+            0.22,
+        ),
+    ]
+    for sid, comps, b_slope in sec_emg_specs:
+        base_emg = 3.2 + b_slope * (v_emg - 7.0) + 0.015 * ((v_emg - 12.5) ** 2)
+        sig_emg = base_emg.copy()
+        for area_c, mu_c, sig_c, tau_c in comps:
+            sig_emg += evaluate_emg_peak(v_emg, area_c, mu_c, sig_c, tau_c)
+        sig_emg += rng10.normal(0.0, 0.35, size=len(v_emg))
+        for vv, uv in zip(v_emg, sig_emg, strict=True):
+            w10.writerow([sid, f"{vv:.2f}", f"{uv:.3f}"])
+    p10 = out / "sample_sec_emg_shoulder.csv"
+    p10.write_text(buf10.getvalue(), encoding="utf-8", newline="\n")
+    written["sample_sec_emg_shoulder.csv"] = p10
 
     return written
 

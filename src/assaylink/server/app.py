@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import math
 import os
 import secrets
 import threading
@@ -20,16 +21,20 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from assaylink._version import __version__
-from assaylink.engine import AssayLinkEngine
-from assaylink.security import check_legal_instrument_extension, resolve_effective_base_dir
+from assaylink.engine import AssayLinkEngine, SessionResetConflictError
+from assaylink.security import (
+    LEGAL_DATA_SUFFIXES,
+    check_legal_instrument_extension,
+    resolve_effective_base_dir,
+)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_JSON_BODY_BYTES = 25 * 1024 * 1024
@@ -131,27 +136,38 @@ class _SecurityAndBodyCapASGIMiddleware:
 class _SessionEnginePool:
     """Thread-safe SHA-256 keyed LRU session pool isolating wet-lab datasets between browser tabs."""
 
-    def __init__(self, default_engine: AssayLinkEngine | None = None, max_sessions: int = 32) -> None:
+    def __init__(self, default_engine: AssayLinkEngine | None = None, max_sessions: int = 64) -> None:
         self._lock = threading.RLock()
         self._max_sessions = max_sessions
         self._pool: OrderedDict[str, AssayLinkEngine] = OrderedDict()
+        self._evicted: OrderedDict[str, None] = OrderedDict()
         self._default_workspace = resolve_effective_base_dir(None, default_to_cwd=True)
         if default_engine is not None:
             if default_engine.workspace_dir is None:
                 default_engine.workspace_dir = self._default_workspace
             self._pool["default"] = default_engine
 
-    def get(self, session_id: str | None) -> AssayLinkEngine:
+    def get(self, session_id: str | None, *, require_active: bool = False, clear_eviction: bool = True) -> AssayLinkEngine:
         raw = (session_id or "default").strip() or "default"
         key = "default" if raw == "default" else hashlib.sha256(raw.encode("utf-8")).hexdigest()
         with self._lock:
             if key in self._pool:
                 self._pool.move_to_end(key)
                 return self._pool[key]
+            if require_active and key in self._evicted:
+                raise HTTPException(
+                    status_code=410,
+                    detail="Local session expired after LRU eviction; re-upload data or run demo pipeline to start a new session.",
+                )
+            if clear_eviction:
+                self._evicted.pop(key, None)
             eng = AssayLinkEngine(workspace_dir=self._default_workspace)
             self._pool[key] = eng
             while len(self._pool) > self._max_sessions:
-                self._pool.popitem(last=False)
+                evicted_key, _ = self._pool.popitem(last=False)
+                self._evicted[evicted_key] = None
+                while len(self._evicted) > 512:
+                    self._evicted.popitem(last=False)
             return eng
 
 
@@ -164,6 +180,7 @@ class SprFitRequest(BaseModel):
     response_unit: str = "RU"
     rmax_overload_threshold: float | None = None
     theoretical_rmax: float | None = None
+    model_selection: Literal["auto", "1to1", "mtl", "two_state"] = "auto"
     is_demo: bool = False
 
 
@@ -172,6 +189,7 @@ class ThermalFitRequest(BaseModel):
     filename: str | None = None
     reference_sample_id: str | None = None
     onset_fraction: float = Field(default=0.01, gt=0.0001, le=0.25)
+    model_selection: Literal["auto", "single", "dual"] = "auto"
     is_demo: bool = False
 
 
@@ -183,13 +201,47 @@ class DoseResponseFitRequest(BaseModel):
     is_demo: bool = False
 
 
+def _check_finite_opt(v: float | None) -> float | None:
+    if v is not None and not math.isfinite(float(v)):
+        raise ValueError(f"Parameter value must be finite (got {v}).")
+    return v
+
+
 class SecFitRequest(BaseModel):
     text: str = Field(max_length=20_000_000)
     filename: str | None = None
     monomer_target_x: float | None = None
     void_volume_x: float | None = None
     salt_cutoff_x: float | None = None
+    baseline_mode: Literal["asls", "linear"] = "asls"
+    deconvolution_mode: Literal["auto", "emg", "gaussian", "perpendicular"] = "auto"
     is_demo: bool = False
+
+    @field_validator("monomer_target_x", "void_volume_x", "salt_cutoff_x")
+    @classmethod
+    def _validate_finite(cls, v: float | None) -> float | None:
+        return _check_finite_opt(v)
+
+
+class SecRefitRequest(BaseModel):
+    baseline_mode: Literal["asls", "linear"] | None = None
+    deconvolution_mode: Literal["auto", "emg", "gaussian", "perpendicular"] | None = None
+    monomer_target_x: float | None = None
+    void_volume_x: float | None = None
+    salt_cutoff_x: float | None = None
+    clear_monomer_target: bool = False
+    clear_void_volume: bool = False
+    clear_salt_cutoff: bool = False
+
+    @field_validator("monomer_target_x", "void_volume_x", "salt_cutoff_x")
+    @classmethod
+    def _validate_finite(cls, v: float | None) -> float | None:
+        return _check_finite_opt(v)
+
+
+class DossierBuildRequest(BaseModel):
+    sample_id: str | None = None
+    title: str | None = None
 
 
 class PlateMapImportRequest(BaseModel):
@@ -199,6 +251,20 @@ class PlateMapImportRequest(BaseModel):
 
 class BridgeBuildRequest(BaseModel):
     calibration_metric: Literal["auto", "kd", "xc50", "tm", "potency"] = "auto"
+
+
+class SprRefitRequest(BaseModel):
+    model_selection: Literal["auto", "1to1", "mtl", "two_state"] = "auto"
+    sample_id: str | None = None
+
+
+class ThermalRefitRequest(BaseModel):
+    model_selection: Literal["auto", "single", "dual"] = "auto"
+
+
+class DoseResponseRefitRequest(BaseModel):
+    mode: Literal["auto", "inhibition", "activation"] = "auto"
+    fdr_alpha: float | None = Field(default=None, gt=0.0, le=1.0)
 
 
 class SvgExportRequest(BaseModel):
@@ -248,7 +314,7 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
         x_assaylink_session: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _verify(x_assaylink_token)
-        return pool.get(x_assaylink_session).catalog_info()
+        return pool.get(x_assaylink_session, clear_eviction=False).catalog_info()
 
     @app.post("/api/session/reset")
     def reset_session(
@@ -291,8 +357,11 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
                 response_unit=req.response_unit,
                 rmax_overload_threshold=req.rmax_overload_threshold,
                 theoretical_rmax=req.theoretical_rmax,
+                model_selection=req.model_selection,
                 is_demo=req.is_demo,
             )
+        except SessionResetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -309,8 +378,11 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
                 filename=req.filename,
                 reference_sample_id=req.reference_sample_id,
                 onset_fraction=req.onset_fraction,
+                model_selection=req.model_selection,
                 is_demo=req.is_demo,
             )
+        except SessionResetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -329,6 +401,8 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
                 fdr_alpha=req.fdr_alpha,
                 is_demo=req.is_demo,
             )
+        except SessionResetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -346,14 +420,111 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
                 monomer_target_x=req.monomer_target_x,
                 void_volume_x=req.void_volume_x,
                 salt_cutoff_x=req.salt_cutoff_x,
+                baseline_mode=req.baseline_mode,
+                deconvolution_mode=req.deconvolution_mode,
                 is_demo=req.is_demo,
             )
+        except SessionResetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/sec/refit")
+    def sec_refit(
+        req: SecRefitRequest,
+        x_assaylink_token: str | None = Header(default=None),
+        x_assaylink_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_assaylink_token)
+        try:
+            return pool.get(x_assaylink_session, require_active=True).refit_sec(
+                baseline_mode=req.baseline_mode,
+                deconvolution_mode=req.deconvolution_mode,
+                monomer_target_x=req.monomer_target_x,
+                void_volume_x=req.void_volume_x,
+                salt_cutoff_x=req.salt_cutoff_x,
+                clear_monomer_target=req.clear_monomer_target,
+                clear_void_volume=req.clear_void_volume,
+                clear_salt_cutoff=req.clear_salt_cutoff,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/dossier/build")
+    def dossier_build(
+        req: DossierBuildRequest,
+        x_assaylink_token: str | None = Header(default=None),
+        x_assaylink_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_assaylink_token)
+        try:
+            return pool.get(x_assaylink_session, require_active=True).build_biophysical_dossier_in_memory(
+                sample_id=req.sample_id,
+                title=req.title,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/spr/refit")
+    def spr_refit(
+        req: SprRefitRequest,
+        x_assaylink_token: str | None = Header(default=None),
+        x_assaylink_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_assaylink_token)
+        try:
+            return pool.get(x_assaylink_session, require_active=True).refit_spr(
+                model_selection=req.model_selection, sample_id=req.sample_id
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/thermal/refit")
+    def thermal_refit(
+        req: ThermalRefitRequest,
+        x_assaylink_token: str | None = Header(default=None),
+        x_assaylink_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_assaylink_token)
+        try:
+            return pool.get(x_assaylink_session, require_active=True).refit_thermal(model_selection=req.model_selection)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/dose-response/refit")
+    def dose_response_refit(
+        req: DoseResponseRefitRequest,
+        x_assaylink_token: str | None = Header(default=None),
+        x_assaylink_session: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify(x_assaylink_token)
+        try:
+            return pool.get(x_assaylink_session, require_active=True).refit_dose_response(
+                mode=req.mode, fdr_alpha=req.fdr_alpha
+            )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/upload")
     async def upload_file(
         modality: Literal["spr", "thermal", "dose_response", "sec", "plate_map"] = Form(...),
+        model_selection: str | None = Form(default=None),
+        mode: Literal["auto", "inhibition", "activation"] = Form(default="auto"),
+        baseline_mode: Literal["asls", "linear"] = Form(default="asls"),
+        deconvolution_mode: Literal["auto", "emg", "gaussian", "perpendicular"] = Form(default="auto"),
+        monomer_target_x: float | None = Form(default=None),
+        void_volume_x: float | None = Form(default=None),
+        salt_cutoff_x: float | None = Form(default=None),
         file: UploadFile = File(...),
         x_assaylink_token: str | None = Header(default=None),
         x_assaylink_session: str | None = Header(default=None),
@@ -362,6 +533,14 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
         fname = file.filename or "upload.csv"
         try:
             check_legal_instrument_extension(fname)
+            suffix = Path(fname).suffix.lower()
+            if suffix not in LEGAL_DATA_SUFFIXES:
+                raise ValueError(
+                    f"Unsupported upload extension `{suffix or '<none>'}`. Allowed open formats: {', '.join(sorted(LEGAL_DATA_SUFFIXES))}."
+                )
+            _check_finite_opt(monomer_target_x)
+            _check_finite_opt(void_volume_x)
+            _check_finite_opt(salt_cutoff_x)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         raw = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -370,16 +549,47 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
         eng = pool.get(x_assaylink_session)
         try:
             if modality == "spr":
-                return eng.run_spr(raw_bytes=raw, filename=fname, is_demo=False)
+                spr_sel: Literal["auto", "1to1", "mtl", "two_state"] = "auto"
+                if model_selection in (None, "", "auto"):
+                    spr_sel = "auto"
+                elif model_selection == "1to1":
+                    spr_sel = "1to1"
+                elif model_selection == "mtl":
+                    spr_sel = "mtl"
+                elif model_selection == "two_state":
+                    spr_sel = "two_state"
+                else:
+                    raise ValueError(f"Invalid SPR model_selection `{model_selection}`.")
+                return eng.run_spr(raw_bytes=raw, filename=fname, model_selection=spr_sel, is_demo=False)
             if modality == "thermal":
-                return eng.run_thermal(raw_bytes=raw, filename=fname, is_demo=False)
+                dsf_sel: Literal["auto", "single", "dual"] = "auto"
+                if model_selection in (None, "", "auto"):
+                    dsf_sel = "auto"
+                elif model_selection == "single":
+                    dsf_sel = "single"
+                elif model_selection == "dual":
+                    dsf_sel = "dual"
+                else:
+                    raise ValueError(f"Invalid thermal model_selection `{model_selection}`.")
+                return eng.run_thermal(raw_bytes=raw, filename=fname, model_selection=dsf_sel, is_demo=False)
             if modality == "dose_response":
-                return eng.run_dose_response(raw_bytes=raw, filename=fname, is_demo=False)
+                return eng.run_dose_response(raw_bytes=raw, filename=fname, mode=mode, is_demo=False)
             if modality == "sec":
-                return eng.run_sec(raw_bytes=raw, filename=fname, is_demo=False)
+                return eng.run_sec(
+                    raw_bytes=raw,
+                    filename=fname,
+                    monomer_target_x=monomer_target_x,
+                    void_volume_x=void_volume_x,
+                    salt_cutoff_x=salt_cutoff_x,
+                    baseline_mode=baseline_mode,
+                    deconvolution_mode=deconvolution_mode,
+                    is_demo=False,
+                )
             if modality == "plate_map":
                 return eng.load_plate_map(raw.decode("utf-8-sig"), allow_path=False, is_demo=False)
             raise ValueError(f"Unknown upload modality `{modality}`.")
+        except SessionResetConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -429,6 +639,28 @@ def create_app(engine: AssayLinkEngine | None = None, session_token: str | None 
     assets_dir = STATIC_UI_DIR / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    def _read_static_meta_file(filename: str, media_type: str) -> Response:
+        target = STATIC_UI_DIR / filename
+        if not target.is_file():
+            return PlainTextResponse(
+                "Static resource not available.",
+                status_code=404,
+                media_type="text/plain; charset=utf-8",
+            )
+        return Response(content=target.read_bytes(), media_type=media_type)
+
+    @app.get("/robots.txt")
+    def robots_txt() -> Response:
+        return _read_static_meta_file("robots.txt", "text/plain; charset=utf-8")
+
+    @app.get("/sitemap.xml")
+    def sitemap_xml() -> Response:
+        return _read_static_meta_file("sitemap.xml", "application/xml; charset=utf-8")
+
+    @app.get("/llms.txt")
+    def llms_txt() -> Response:
+        return _read_static_meta_file("llms.txt", "text/plain; charset=utf-8")
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:

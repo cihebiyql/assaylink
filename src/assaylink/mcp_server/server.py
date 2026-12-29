@@ -1,10 +1,12 @@
-"""Standard 8-Tool MCP Server (`assaylink-mcp`) for Claude Code, WorkBuddy, and Cursor."""
+"""Standard 9-Tool MCP Server (`assaylink-mcp`) for Claude Code, WorkBuddy, and Cursor."""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
+import tempfile
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -27,12 +29,13 @@ from assaylink.security import (
 
 
 def _dispatch_input_kwargs(text_or_path: str, base_dir: Path | None) -> dict[str, Any]:
-    """Safely classify input as inline payload vs local file path without misclassifying comma-bearing filenames."""
-    raw = text_or_path.strip()
+    """Safely classify input as inline payload vs local file path without misclassifying comma-bearing filenames or BOM JSON."""
+    cleaned = text_or_path.lstrip("\ufeff")
+    raw = cleaned.strip()
     if not raw:
         raise ValueError("Input data_or_path must not be empty.")
-    if "\n" in text_or_path or "\r" in text_or_path or raw.startswith("{"):
-        return {"text": text_or_path}
+    if "\n" in cleaned or "\r" in cleaned or raw.startswith("{"):
+        return {"text": cleaned}
     # Always reject UNC/device paths & proprietary binary extensions before touching filesystem
     check_legal_instrument_extension(raw)
     if raw.startswith(("\\\\?\\", "\\\\.\\", "\\\\", "//")):
@@ -74,8 +77,9 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
         response_unit: str = "RU",
         sample_id: str | None = None,
         theoretical_rmax: float | None = None,
+        model_selection: Literal["auto", "1to1", "mtl", "two_state"] = "auto",
     ) -> dict[str, Any]:
-        """Fit global 1:1 Langmuir SPR/BLI kinetics (k_on, k_off, K_D, 95% CI, R^2) with industrial QC alarms (<5% decay, >1.25x local Rmax)."""
+        """Fit global SPR/BLI kinetics (1:1 Langmuir, MTL, Two-State via AICc/BIC) with industrial QC alarms."""
         kwargs = _dispatch_input_kwargs(data_or_path, eng.workspace_dir)
         with lock:
             res = eng.run_spr(
@@ -85,6 +89,7 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
                 response_unit=response_unit,
                 sample_id=sample_id,
                 theoretical_rmax=theoretical_rmax,
+                model_selection=model_selection,
             )
         return {k: v for k, v in res.items() if k != "curves"}
 
@@ -93,14 +98,16 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
         data_or_path: str,
         reference_sample_id: str | None = None,
         onset_fraction: float = 0.01,
+        model_selection: Literal["auto", "single", "dual"] = "auto",
     ) -> dict[str, Any]:
-        """Fit nanoDSF/DSF 350/330 nm ratio thermal unfolding curves for T_m, ΔT_m, T_onset, and 95% CIs."""
+        """Fit nanoDSF/DSF 350/330 nm curves (Single vs Dual-Domain Fab/Fc AICc + optional scattering T_agg)."""
         kwargs = _dispatch_input_kwargs(data_or_path, eng.workspace_dir)
         with lock:
             res = eng.run_thermal(
                 **kwargs,
                 reference_sample_id=reference_sample_id,
                 onset_fraction=onset_fraction,
+                model_selection=model_selection,
             )
         return {
             **{k: v for k, v in res.items() if k != "samples"},
@@ -131,8 +138,10 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
         monomer_target_x: float | None = None,
         void_volume_x: float | None = None,
         salt_cutoff_x: float | None = None,
+        baseline_mode: Literal["asls", "linear"] = "asls",
+        deconvolution_mode: Literal["auto", "emg", "gaussian", "perpendicular"] = "auto",
     ) -> dict[str, Any]:
-        """Perform AsLS baseline correction and peak integration on SEC-HPLC/FPLC traces (HMW %, Monomer %, LMW %)."""
+        """Deconvolve & integrate SEC-HPLC/FPLC traces (EMG/Gaussian, HMW/Monomer/LMW %, T_f, N, R_s)."""
         kwargs = _dispatch_input_kwargs(data_or_path, eng.workspace_dir)
         with lock:
             res = eng.run_sec(
@@ -140,6 +149,8 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
                 monomer_target_x=monomer_target_x,
                 void_volume_x=void_volume_x,
                 salt_cutoff_x=salt_cutoff_x,
+                baseline_mode=baseline_mode,
+                deconvolution_mode=deconvolution_mode,
             )
         return {
             **{k: v for k, v in res.items() if k != "samples"},
@@ -148,8 +159,8 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
 
     @mcp.tool()
     def import_seqclone_plate_map(plate_map_json_or_path: str) -> dict[str, Any]:
-        """Import a SeqClone 96/384-well `seqclone_plate_map_v1` JSON for dry-wet closed-loop join."""
-        raw = plate_map_json_or_path.strip()
+        """Import a SeqClone 96/384-well `seqclone_plate_map_v1/v2` JSON for dry-wet closed-loop join."""
+        raw = plate_map_json_or_path.lstrip("\ufeff").strip()
         payload_text: str = raw
         if not raw.startswith("{"):
             safe_p = validate_safe_path(
@@ -173,9 +184,9 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
     def export_figmol_wetlab_overlay(
         out_dir: str,
         stem: str = "assaylink",
-        calibration_metric: Literal["auto", "potency", "tm"] = "auto",
+        calibration_metric: Literal["auto", "kd", "xc50", "tm", "potency"] = "auto",
     ) -> dict[str, Any]:
-        """Export FigMOL-compatible `wetlab_overlay.json`, calibration scatter SVG, formula-safe summary CSV & methods.txt."""
+        """Export FigMOL-compatible `wetlab_overlay.json`, drop-in `assay_link.json`, calibration SVG, safe CSV & methods.txt."""
         with lock:
             return eng.export_bridge_files(output_dir=out_dir, stem=stem, calibration_metric=calibration_metric)
 
@@ -190,12 +201,36 @@ def build_mcp_server(default_engine: AssayLinkEngine | None = None) -> MCPServer
         """Export an editable publication-grade vector SVG for any loaded assay modality."""
         safe_dir = validate_safe_path(out_dir, allow_dir=True, base_dir=eng.workspace_dir)
         safe_stem = validate_safe_stem(stem, fallback="assay_plot")
-        safe_dir.mkdir(parents=True, exist_ok=True)
-        dest = safe_child_path(safe_dir, f"{safe_stem}.svg")
         with lock:
+            safe_dir.mkdir(parents=True, exist_ok=True)
+            dest = safe_child_path(safe_dir, f"{safe_stem}.svg")
             svg = eng.render_svg(modality=modality, sample_id=sample_id, title=title)
-        dest.write_text(svg, encoding="utf-8", newline="\n")
+            fd, tmp_name = tempfile.mkstemp(dir=str(safe_dir), prefix=".svg_", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(svg)
+                os.replace(tmp_name, dest)
+            except Exception:
+                if os.path.exists(tmp_name):
+                    os.unlink(tmp_name)
+                raise
         return {"modality": modality, "svg_path": str(dest)}
+
+    @mcp.tool()
+    def export_biophysical_dossier(
+        out_dir: str,
+        stem: str | None = None,
+        sample_id: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Export an offline single-file HTML Biophysical Dossier (with embedded vector SVGs) + JSON audit summary."""
+        with lock:
+            return eng.export_biophysical_dossier_files(
+                output_dir=out_dir,
+                stem=stem,
+                sample_id=sample_id,
+                title=title,
+            )
 
     return mcp
 

@@ -1,0 +1,1797 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AssayLink — Biophysical Curve Fitting &amp; Dry-Wet Workbench</title>
+  <meta
+    name="description"
+    content="Open-source MIT local-first biophysical workbench for SPR/BLI kinetics, nanoDSF Tm/T_agg, 4PL ELISA + BH-FDR, SEC-HPLC EMG deconvolution, and FigMOL handoff."
+  />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://cihebiyql.github.io/assaylink/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="AssayLink" />
+  <meta property="og:title" content="AssayLink — Biophysical Curve Fitting &amp; Dry-Wet Workbench" />
+  <meta
+    property="og:description"
+    content="Clean-room SciPy/lmfit SPR/BLI kinetics (1:1, MTL, Two-State AICc), nanoDSF dual-Tm + T_agg, 4PL ELISA + BH-FDR/Hook QC, SEC-HPLC EMG deconvolution, and SeqClone/FigMOL dry-wet closed-loop workbench."
+  />
+  <meta property="og:url" content="https://cihebiyql.github.io/assaylink/" />
+  <meta property="og:image" content="https://cihebiyql.github.io/assaylink/og-card.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta property="og:image:alt" content="AssayLink local-first biophysical curve fitting workbench showing SPR MTL kinetics and dry-wet 96-well calibration" />
+  <meta property="og:locale" content="en_US" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="AssayLink — Biophysical Curve Fitting &amp; Dry-Wet Workbench" />
+  <meta
+    name="twitter:description"
+    content="Open-source MIT local-first workbench for SPR/BLI, nanoDSF, 4PL ELISA, SEC-HPLC deconvolution, offline HTML biophysical dossiers, and SeqClone/FigMOL handoff."
+  />
+  <meta name="twitter:image" content="https://cihebiyql.github.io/assaylink/og-card.png" />
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23146C65'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='Georgia,serif' font-size='14' font-weight='700' fill='%23FFFFFF'%3EAL%3C/text%3E%3C/svg%3E"
+  />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "name": "AssayLink",
+        "url": "https://cihebiyql.github.io/assaylink/",
+        "description": "Static interactive project showcase and documentation for AssayLink, an open-source MIT local-first biophysical curve fitting and dry-wet closed-loop workbench.",
+        "inLanguage": ["en", "zh-CN"]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "AssayLink",
+        "description": "Open-source, local-first biophysical wet-lab curve fitting workbench (SPR/BLI global kinetics, nanoDSF thermal stability, 4PL ELISA dose-response, SEC-HPLC EMG deconvolution) and SeqClone/FigMOL dry-wet closed-loop bridge.",
+        "applicationCategory": "ScientificApplication",
+        "operatingSystem": "Windows, macOS, Linux",
+        "softwareVersion": "0.2.0",
+        "license": "https://opensource.org/license/mit",
+        "url": "https://cihebiyql.github.io/assaylink/",
+        "codeRepository": "https://github.com/cihebiyql/assaylink",
+        "image": "https://cihebiyql.github.io/assaylink/og-card.png",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Qiule Yu"
+        },
+        "featureList": [
+          "SPR/BLI global kinetics with 1:1 Langmuir, Mass-Transport-Limited (MTL), and Two-State AICc/BIC auto-selection",
+          "nanoDSF/DSF single and dual-domain (Fab/Fc) Boltzmann Tm fitting with scattering T_agg onset",
+          "ELISA and cell-viability 4PL regression with Benjamini-Hochberg FDR, Lack-of-Fit F-test, and Hook/Prozone detection",
+          "SEC-HPLC EMG and Gaussian multi-peak deconvolution with USP tailing, plates, and resolution QC",
+          "Offline single-file HTML5 biophysical dossier with embedded pure-vector SVGs",
+          "SeqClone 96/384-well plate map ingestion and FigMOL wetlab_overlay.json / assay_link.json export"
+        ]
+      },
+      {
+        "@type": "SoftwareSourceCode",
+        "name": "AssayLink",
+        "description": "MIT-licensed, zero-GPL Python and React local-first biophysical curve fitting workbench, 10-command Typer CLI, and 9-tool MCP server.",
+        "codeRepository": "https://github.com/cihebiyql/assaylink",
+        "programmingLanguage": ["Python", "TypeScript"],
+        "runtimePlatform": "Python >=3.11",
+        "license": "https://opensource.org/license/mit",
+        "version": "0.2.0",
+        "author": {
+          "@type": "Person",
+          "name": "Qiule Yu"
+        }
+      }
+    ]
+  }
+  </script>
+  <style>
+    :root {
+      --canvas: #F8F8F6;
+      --surface: #FFFFFF;
+      --surface-subtle: #F2F3F5;
+      --border: #DFE3E8;
+      --border-strong: #C4CCD4;
+      --ink: #14191F;
+      --ink-secondary: #344054;
+      --ink-muted: #5A6472;
+      --ink-faint: #75808E;
+      --cobalt: #164E87;
+      --cobalt-dark: #103A66;
+      --cobalt-soft: #EDF3F9;
+      --cobalt-border: #C5D6E8;
+      --teal: #146C65;
+      --teal-soft: #ECF5F4;
+      --amber: #9A5B06;
+      --amber-soft: #FDF8EE;
+      --amber-border: #E5CD91;
+      --rose: #B43448;
+      --rose-soft: #FCF0F2;
+      --rose-border: #E8BDC5;
+      --font-serif: Georgia, "Source Serif 4", "Noto Serif SC", "Songti SC", serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "IBM Plex Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", monospace;
+    }
+
+    [data-theme="dark"] {
+      --canvas: #111317;
+      --surface: #181B20;
+      --surface-subtle: #1F242B;
+      --border: #2B313B;
+      --border-strong: #3A4250;
+      --ink: #ECEDF0;
+      --ink-secondary: #C5CBD4;
+      --ink-muted: #939CA9;
+      --ink-faint: #727C8A;
+      --cobalt: #6DA8E0;
+      --cobalt-dark: #8BBDF0;
+      --cobalt-soft: rgba(91, 155, 213, 0.14);
+      --cobalt-border: rgba(91, 155, 213, 0.34);
+      --teal: #52B6AC;
+      --teal-soft: rgba(75, 168, 159, 0.14);
+      --amber: #E2B153;
+      --amber-soft: rgba(217, 164, 65, 0.14);
+      --amber-border: rgba(217, 164, 65, 0.34);
+      --rose: #E57B8B;
+      --rose-soft: rgba(217, 107, 123, 0.15);
+      --rose-border: rgba(217, 107, 123, 0.36);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    a {
+      color: var(--cobalt);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    button:focus-visible,
+    a:focus-visible,
+    [tabindex="0"]:focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: 2px;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      min-height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 0;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      background: var(--teal);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--font-serif);
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 4px;
+    }
+
+    .suite-nav {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .suite-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-faint);
+      margin-right: 4px;
+      font-weight: 600;
+    }
+
+    .suite-link {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      padding: 4px 9px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+    }
+
+    .suite-link:hover {
+      text-decoration: none;
+      background: var(--surface-subtle);
+      border-color: var(--border);
+    }
+
+    .suite-link.is-current {
+      color: var(--cobalt);
+      background: var(--cobalt-soft);
+      border-color: var(--cobalt-border);
+      font-weight: 600;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      line-height: 1.3;
+    }
+
+    .btn:hover {
+      background: var(--surface-subtle);
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background: var(--cobalt);
+      border-color: var(--cobalt);
+      color: #FFFFFF;
+    }
+
+    .btn-primary:hover {
+      background: var(--cobalt-dark);
+      border-color: var(--cobalt-dark);
+      color: #FFFFFF;
+    }
+
+    .btn-sm {
+      padding: 4px 9px;
+      font-size: 12px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 40px 0 28px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--teal);
+      letter-spacing: 0.03em;
+      font-weight: 600;
+      margin: 0 0 10px;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(28px, 3.6vw, 40px);
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      margin: 0 0 12px;
+      color: var(--ink);
+      max-width: 860px;
+    }
+
+    .hero-lead {
+      font-size: 16px;
+      color: var(--ink-secondary);
+      max-width: 820px;
+      margin: 0 0 6px;
+    }
+
+    .hero-zh {
+      font-size: 14px;
+      color: var(--ink-muted);
+      max-width: 820px;
+      margin: 0 0 20px;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+
+    .ribbon {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--canvas);
+      overflow: hidden;
+    }
+
+    .ribbon-cell {
+      padding: 12px 14px;
+      border-right: 1px solid var(--border);
+    }
+
+    .ribbon-cell:last-child {
+      border-right: none;
+    }
+
+    .ribbon-num {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.2;
+    }
+
+    .ribbon-lbl {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Sections */
+    main {
+      padding: 32px 0 56px;
+    }
+
+    .section {
+      margin-bottom: 44px;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h2 {
+      font-family: var(--font-serif);
+      font-size: 22px;
+      line-height: 1.25;
+      margin: 0;
+      color: var(--ink);
+    }
+
+    .section-meta {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    /* Uniform 1px Callout */
+    .notice-bar {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding: 12px 16px;
+      border: 1px solid var(--cobalt-border);
+      background: var(--cobalt-soft);
+      border-radius: 6px;
+      margin-bottom: 16px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .notice-bar.is-amber {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+    }
+
+    .notice-tag {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--cobalt);
+      margin-right: 6px;
+    }
+
+    .notice-bar.is-amber .notice-tag {
+      color: var(--amber);
+    }
+
+    /* Interactive Showcase */
+    .tablist {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+
+    .tab-btn {
+      padding: 7px 13px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .tab-btn:hover {
+      background: var(--surface-subtle);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--ink);
+      color: var(--surface);
+      border-color: var(--ink);
+    }
+
+    .showcase-panel {
+      display: grid;
+      grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+      gap: 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 18px;
+      align-items: start;
+    }
+
+    .showcase-panel[hidden] {
+      display: none;
+    }
+
+    .shot-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--surface-subtle);
+      min-width: 0;
+    }
+
+    .shot-btn {
+      display: block;
+      width: 100%;
+      padding: 0;
+      border: none;
+      background: transparent;
+      cursor: zoom-in;
+      text-align: left;
+    }
+
+    .shot-btn img {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: var(--surface);
+    }
+
+    .shot-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px;
+      color: var(--ink-muted);
+      flex-wrap: wrap;
+    }
+
+    .readout-col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .readout-title {
+      font-family: var(--font-serif);
+      font-size: 18px;
+      margin: 0;
+      color: var(--ink);
+    }
+
+    .readout-sub {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin: 2px 0 0;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .kpi-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 9px 11px;
+      background: var(--canvas);
+    }
+
+    .kpi-label {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .kpi-val {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-top: 2px;
+    }
+
+    .kpi-note {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Badges: monochrome calm for PASS/normal; earned color strictly for WARN/FAIL/HOOK */
+    .badge {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--ink-secondary);
+      vertical-align: middle;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+
+    .badge-warn {
+      border-color: var(--amber-border);
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .badge-fail {
+      border-color: var(--rose-border);
+      background: var(--rose-soft);
+      color: var(--rose);
+    }
+
+    .qc-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    th, td {
+      padding: 7px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    th {
+      background: var(--surface-subtle);
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+
+    td.mono, code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .showcase-panel table {
+      font-size: 11.5px;
+    }
+
+    .showcase-panel th,
+    .showcase-panel td {
+      padding: 6px 6px;
+    }
+
+    .showcase-panel td.mono {
+      white-space: nowrap;
+      font-size: 11px;
+    }
+
+    code {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--ink);
+    }
+
+    /* Code blocks */
+    .cmd-box {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--canvas);
+      overflow: hidden;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .cmd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    pre {
+      margin: 0;
+      padding: 11px 12px;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--ink);
+      white-space: pre;
+    }
+
+    /* Grids */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 18px;
+      min-width: 0;
+    }
+
+    .card h3 {
+      font-family: var(--font-serif);
+      font-size: 17px;
+      margin: 0 0 8px;
+      color: var(--ink);
+    }
+
+    .card p {
+      margin: 0 0 10px;
+      color: var(--ink-secondary);
+      font-size: 14px;
+    }
+
+    .card p:last-child {
+      margin-bottom: 0;
+    }
+
+    .check-list {
+      margin: 0;
+      padding-left: 18px;
+      color: var(--ink-secondary);
+      font-size: 14px;
+    }
+
+    .check-list li {
+      margin-bottom: 6px;
+    }
+
+    /* Reference sub-panels */
+    .ref-panel[hidden] {
+      display: none;
+    }
+
+    /* Suite matrix cards */
+    .suite-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .suite-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .suite-card.is-current {
+      border-color: var(--cobalt-border);
+      background: var(--cobalt-soft);
+    }
+
+    .suite-card-title {
+      font-family: var(--font-serif);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .suite-card-desc {
+      font-size: 13px;
+      color: var(--ink-secondary);
+      flex: 1;
+    }
+
+    .suite-card-links {
+      display: flex;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      margin-top: 4px;
+    }
+
+    /* Lightbox (Single-layer modal, depth 1) */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(15, 18, 24, 0.84);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .lightbox[hidden] {
+      display: none;
+    }
+
+    .lightbox-dialog {
+      width: 100%;
+      max-width: 1180px;
+      max-height: 92vh;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .lightbox-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .lightbox-title {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .lightbox-body {
+      overflow: auto;
+      padding: 12px;
+      background: var(--canvas);
+      text-align: center;
+    }
+
+    .lightbox-body img {
+      max-width: 100%;
+      height: auto;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: #FFFFFF;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 28px 0;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .showcase-panel {
+        grid-template-columns: 1fr;
+      }
+      .ribbon {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .ribbon-cell {
+        border-bottom: 1px solid var(--border);
+      }
+      .suite-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .two-col {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .container {
+        padding: 0 14px;
+      }
+      .suite-label {
+        display: none;
+      }
+      .ribbon {
+        grid-template-columns: 1fr;
+      }
+      .ribbon-cell {
+        border-right: none;
+      }
+      .suite-grid {
+        grid-template-columns: 1fr;
+      }
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+      .showcase-panel {
+        padding: 12px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="https://cihebiyql.github.io/assaylink/">
+        <span class="brand-mark" aria-hidden="true">AL</span>
+        <span>AssayLink</span>
+        <span class="brand-ver">v0.2.0 · MIT</span>
+      </a>
+      <nav class="suite-nav" aria-label="Open-source protein design suite">
+        <span class="suite-label">Suite</span>
+        <a class="suite-link" href="https://cihebiyql.github.io/figmol/">FigMOL</a>
+        <a class="suite-link" href="https://cihebiyql.github.io/seqclone/">SeqClone</a>
+        <a class="suite-link" href="https://cihebiyql.github.io/figdock/">FigDock</a>
+        <a class="suite-link is-current" href="https://cihebiyql.github.io/assaylink/" aria-current="page">AssayLink</a>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-sm" id="lang-toggle" aria-label="Switch language">中文</button>
+        <button type="button" class="btn btn-sm" id="theme-toggle" aria-label="Toggle color theme">Dark</button>
+        <a class="btn btn-sm btn-primary" href="https://github.com/cihebiyql/assaylink">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="container">
+      <p class="eyebrow">LOCAL-FIRST BIOPHYSICAL WORKBENCH · ZERO GPL · AIR-GAP READY</p>
+      <h1 data-i18n="hero_title">Biophysical Wet-Lab Curve Fitting &amp; Dry-Wet Closed-Loop Workbench</h1>
+      <p class="hero-lead" data-i18n="hero_en">
+        Clean-room SciPy/lmfit fitting for SPR/BLI global kinetics, nanoDSF dual-domain thermal stability, 4PL ELISA potency, and SEC-HPLC EMG deconvolution—bridging SeqClone plates directly to FigMOL 3D wet-lab overlays on 127.0.0.1.
+      </p>
+      <p class="hero-zh">
+        开源、纯本地运行的生物物理湿实验曲线拟合与干湿闭环工作台（MIT 协议、零 GPL 依赖）：覆盖 SPR/BLI 动力学、nanoDSF 热稳定性、4PL ELISA、SEC-HPLC 分峰纯度、离线 HTML 综合报告及 SeqClone / FigMOL 干湿回写。
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#showcase" data-i18n="cta_showcase">Explore Interactive Showcase</a>
+        <a class="btn" href="#install" data-i18n="cta_install">Install from Source</a>
+        <a class="btn" href="#surfaces" data-i18n="cta_surfaces">CLI / MCP / HTTP Reference</a>
+        <a class="btn" href="https://cihebiyql.github.io/assaylink/llms.txt">llms.txt</a>
+      </div>
+      <div class="ribbon" aria-label="Verified AssayLink v0.2.0 surface inventory">
+        <div class="ribbon-cell">
+          <div class="ribbon-num">4 Assays</div>
+          <div class="ribbon-lbl">SPR/BLI · nanoDSF · 4PL · SEC</div>
+        </div>
+        <div class="ribbon-cell">
+          <div class="ribbon-num">10 Datasets</div>
+          <div class="ribbon-lbl">MIT synthetic benchmarks</div>
+        </div>
+        <div class="ribbon-cell">
+          <div class="ribbon-num">10 CLI</div>
+          <div class="ribbon-lbl">8 top-level + 2 mcp commands</div>
+        </div>
+        <div class="ribbon-cell">
+          <div class="ribbon-num">9 MCP Tools</div>
+          <div class="ribbon-lbl">stdio server (assaylink-mcp)</div>
+        </div>
+        <div class="ribbon-cell">
+          <div class="ribbon-num">21 Routes</div>
+          <div class="ribbon-lbl">5 public + 16 token-gated + /assets</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+    <!-- INTERACTIVE STATIC SHOWCASE -->
+    <section id="showcase" class="section" aria-labelledby="showcase-heading">
+      <div class="section-head">
+        <h2 id="showcase-heading" data-i18n="showcase_heading">Interactive Static Showcase</h2>
+        <span class="section-meta">5 verified local captures · 127.0.0.1 --offline</span>
+      </div>
+
+      <div class="notice-bar" role="note">
+        <div>
+          <span class="notice-tag">Static Interactive Showcase</span>
+          <span data-i18n="showcase_notice">
+            Full SPR/BLI, nanoDSF, 4PL ELISA, SEC-HPLC EMG, offline Biophysical Dossier, and 9-tool MCP computation runs locally on <code>127.0.0.1</code>—this page hosts verified captures and reproducible CLI commands with no simulated cloud backend.
+          </span>
+        </div>
+      </div>
+
+      <div class="tablist" role="tablist" aria-label="AssayLink workflow scenarios" data-tabgroup="showcase">
+        <button type="button" class="tab-btn" role="tab" id="tab-spr" aria-selected="true" aria-controls="panel-spr">1. SPR / BLI MTL Kinetics</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-dsf" aria-selected="false" aria-controls="panel-dsf" tabindex="-1">2. nanoDSF Dual-Tm + T_agg</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-elisa" aria-selected="false" aria-controls="panel-elisa" tabindex="-1">3. ELISA 4PL + Hook QC</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-sec" aria-selected="false" aria-controls="panel-sec" tabindex="-1">4. SEC-HPLC EMG Shoulder</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-bridge" aria-selected="false" aria-controls="panel-bridge" tabindex="-1">5. Dry-Wet Bridge &amp; Dossier</button>
+      </div>
+
+      <!-- PANEL 1: SPR / BLI -->
+      <article class="showcase-panel" role="tabpanel" id="panel-spr" aria-labelledby="tab-spr">
+        <div class="shot-card">
+          <button type="button" class="shot-btn" data-lightbox-src="assets/01-spr-mtl-kinetics.png" data-lightbox-title="1. SPR / BLI Global Kinetics — Var_MTL_HighKon (1:1 MTL Auto AICc)">
+            <img src="assets/01-spr-mtl-kinetics.png" width="2880" height="2706" alt="AssayLink SPR/BLI global kinetics showing Var_MTL_HighKon fitted by 1:1 Mass-Transport-Limited model with K_D 2.02 nM and Da 7.22" />
+          </button>
+          <div class="shot-bar">
+            <span>sample_spr_mtl_transport.csv · 5 conc (162, 54, 18, 6, 2 nM) · Dissociation 122s</span>
+            <button type="button" class="btn btn-sm" data-lightbox-src="assets/01-spr-mtl-kinetics.png" data-lightbox-title="1. SPR / BLI Global Kinetics — Var_MTL_HighKon (1:1 MTL Auto AICc)">Inspect Full-Res</button>
+          </div>
+        </div>
+        <div class="readout-col">
+          <div>
+            <h3 class="readout-title">Var_MTL_HighKon — 1:1 Mass-Transport-Limited (MTL)</h3>
+            <p class="readout-sub">Auto AICc selected MTL over 1:1 Langmuir (ΔAICc = 2946.5, RMSD reduced by 85.8%)</p>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">K_D (Global) <span class="badge badge-warn">WARN</span></div>
+              <div class="kpi-val">2.02 nM</div>
+              <div class="kpi-note">95% CI: [1.98, 2.05]</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">k_on (M⁻¹s⁻¹)</div>
+              <div class="kpi-val">2.07e+6</div>
+              <div class="kpi-note">95% CI: [2.0e+6, 2.1e+6]</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">k_off (s⁻¹)</div>
+              <div class="kpi-val">4.17e-3</div>
+              <div class="kpi-note">Decay: 27.1% (25.9% median)</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Rmax (RU) / Fit Quality</div>
+              <div class="kpi-val">119.86 · R² 0.9997</div>
+              <div class="kpi-note">Local spread 1.04× · χ²_ν 0.446 · RMSD 0.67</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Model</th><th>AICc</th><th>ΔAICc</th><th>BIC</th><th>R²</th><th>RMSD</th><th>Extra</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>1:1 Langmuir</td><td class="mono">2343.7</td><td class="mono">2946.5</td><td class="mono">2362.1</td><td class="mono">0.9871</td><td class="mono">4.696</td><td class="mono">Baseline</td></tr>
+                <tr><td><strong>1:1 MTL</strong> <span class="badge">AICc★</span></td><td class="mono">-602.8</td><td class="mono">0.0</td><td class="mono">-579.7</td><td class="mono">0.9997</td><td class="mono">0.666 (-86%)</td><td class="mono">Da=7.22</td></tr>
+                <tr><td>Two-State</td><td class="mono">2347.7</td><td class="mono">2950.5</td><td class="mono">2375.4</td><td class="mono">0.9871</td><td class="mono">4.696</td><td class="mono">AB*=0%</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="qc-list" aria-label="SPR QC gates">
+            <span class="badge">PASS DISSOCIATION_DECAY_OK</span>
+            <span class="badge badge-warn">WARN MASS_TRANSPORT_LIMITATION (k_t=3.44e+07)</span>
+            <span class="badge">PASS LOCAL_RMAX_CONSISTENT (1.04×)</span>
+            <span class="badge">PASS SURFACE_CAPACITY_OK (119.9 RU)</span>
+            <span class="badge">PASS BASELINE_STABLE (lag1_r=0.32)</span>
+            <span class="badge badge-warn">WARN CONC_RANGE_COVERAGE ([2, 162] nM)</span>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>Local Reproduction (PowerShell 5.1 / Bash)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-spr">Copy CLI Command</button>
+            </div>
+            <pre id="cmd-spr">assaylink fit-spr src/assaylink/samples/sample_spr_mtl_transport.csv --model auto --svg spr_mtl.svg --json spr_mtl.json</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- PANEL 2: nanoDSF -->
+      <article class="showcase-panel" role="tabpanel" id="panel-dsf" aria-labelledby="tab-dsf" hidden>
+        <div class="shot-card">
+          <button type="button" class="shot-btn" data-lightbox-src="assets/02-nanodsf-dual-tm-tagg.png" data-lightbox-title="2. nanoDSF Dual-Domain Thermal Stability — mAb_Lead_IgG1 (Tm1, Tm2, T_agg)">
+            <img src="assets/02-nanodsf-dual-tm-tagg.png" width="2880" height="1880" alt="AssayLink nanoDSF dual-domain Boltzmann melt showing mAb_Lead_IgG1 Tm1 64.51 C, Tm2 79.22 C, T_agg 71.55 C, and mAb_ColloidalRisk FAIL" />
+          </button>
+          <div class="shot-bar">
+            <span>sample_nanodsf_mab_dual_tm_tagg.csv · F350/F330 + dR/dT + ΔScattering (norm.)</span>
+            <button type="button" class="btn btn-sm" data-lightbox-src="assets/02-nanodsf-dual-tm-tagg.png" data-lightbox-title="2. nanoDSF Dual-Domain Thermal Stability — mAb_Lead_IgG1 (Tm1, Tm2, T_agg)">Inspect Full-Res</button>
+          </div>
+        </div>
+        <div class="readout-col">
+          <div>
+            <h3 class="readout-title">mAb_Lead_IgG1 — Dual-Domain Fab/Fc + T_agg</h3>
+            <p class="readout-sub">Dual-Domain AICc (Δ=617; exact ΔAICc=616.8, RMSD -89%) · T_onset = 57.5 °C</p>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">T_m1 (Domain 1)</div>
+              <div class="kpi-val">64.51 °C</div>
+              <div class="kpi-note">95% CI: [64.44, 64.57] °C</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">T_m2 (Domain 2)</div>
+              <div class="kpi-val">79.22 °C</div>
+              <div class="kpi-note">95% CI: [79.15, 79.29] °C</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">T_agg Onset</div>
+              <div class="kpi-val">71.55 °C</div>
+              <div class="kpi-note">T_agg − T_m1 = +7.0 °C</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Fit Quality / Active QC</div>
+              <div class="kpi-val">R² 0.9998</div>
+              <div class="kpi-note">PASS DUAL_DOMAIN_RESOLVED</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Variant</th><th>T_m1</th><th>T_m2</th><th>T_agg</th><th>QC</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>mAb_Lead_IgG1</strong></td><td class="mono">64.5°</td><td class="mono">79.2°</td><td class="mono">71.5°</td><td><span class="badge">PASS</span></td></tr>
+                <tr><td>mAb_Thermostab_Fc</td><td class="mono">68.2°</td><td class="mono">82.9°</td><td class="mono">76.8°</td><td><span class="badge">PASS</span></td></tr>
+                <tr><td>mAb_ColloidalRisk</td><td class="mono">65.0°</td><td class="mono">78.6°</td><td class="mono">55.3°</td><td><span class="badge badge-fail">FAIL</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="qc-list" aria-label="nanoDSF QC gates">
+            <span class="badge">PASS DUAL_DOMAIN_RESOLVED (ΔAICc=616.8)</span>
+            <span class="badge badge-fail">FAIL mAb_ColloidalRisk (T_agg 55.3° &lt; T_m1 65.0°)</span>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>Local Reproduction (PowerShell 5.1 / Bash)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-dsf">Copy CLI Command</button>
+            </div>
+            <pre id="cmd-dsf">assaylink fit-dsf src/assaylink/samples/sample_nanodsf_mab_dual_tm_tagg.csv --model auto --svg nanodsf_dual.svg --json nanodsf_dual.json</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- PANEL 3: ELISA 4PL -->
+      <article class="showcase-panel" role="tabpanel" id="panel-elisa" aria-labelledby="tab-elisa" hidden>
+        <div class="shot-card">
+          <button type="button" class="shot-btn" data-lightbox-src="assets/03-elisa-4pl-hook-fdr.png" data-lightbox-title="3. ELISA 4PL Dose-Response — Var_Hook_Prozone (Hook/Prozone & Lack-of-Fit QC)">
+            <img src="assets/03-elisa-4pl-hook-fdr.png" width="2880" height="1880" alt="AssayLink ELISA 4PL regression highlighting Var_Hook_Prozone EC50 1.54 nM, 58.8% high-dose Hook rebound, Trimmed EC50 2.72 nM, and Lack-of-Fit F-test" />
+          </button>
+          <div class="shot-bar">
+            <span>sample_elisa_hook_effect.csv · BH FDR significant: 3/3 (α=0.05)</span>
+            <button type="button" class="btn btn-sm" data-lightbox-src="assets/03-elisa-4pl-hook-fdr.png" data-lightbox-title="3. ELISA 4PL Dose-Response — Var_Hook_Prozone (Hook/Prozone & Lack-of-Fit QC)">Inspect Full-Res</button>
+          </div>
+        </div>
+        <div class="readout-col">
+          <div>
+            <h3 class="readout-title">Var_Hook_Prozone <span class="badge badge-warn">HOOK</span> — 4PL + LOF &amp; Prozone QC</h3>
+            <p class="readout-sub">High-dose Hook/Prozone rebound (58.8% above 30 nM) · Hook-trimmed EC50 = 2.72 nM</p>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">Full-Curve EC50</div>
+              <div class="kpi-val">1.54 nM</div>
+              <div class="kpi-note">Hill = 2.04 · biased by rebound</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Trimmed EC50</div>
+              <div class="kpi-val">2.72 nM</div>
+              <div class="kpi-note">58.8% rebound above 30 nM</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Lack-of-Fit F-test</div>
+              <div class="kpi-val">F = 743.99</div>
+              <div class="kpi-note">p = 2.04e-22 (df=6,20)</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Goodness of Fit</div>
+              <div class="kpi-val">R² 0.8124</div>
+              <div class="kpi-note">Target R² ≥ 0.90 (POOR_FIT)</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Variant</th><th>IC50/EC50</th><th>Hill</th><th>BH q</th><th>LOF p</th><th>QC</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Var_Clean_4PL</td><td class="mono">2.93 nM</td><td class="mono">1.07</td><td class="mono">3.6e-43</td><td class="mono">0.18</td><td><span class="badge">PASS</span></td></tr>
+                <tr><td><strong>Var_Hook_Prozone</strong> <span class="badge badge-warn">HOOK</span></td><td class="mono">1.54 nM</td><td class="mono">2.04</td><td class="mono">1.4e-9</td><td class="mono">2.0e-22</td><td><span class="badge badge-warn">WARN</span></td></tr>
+                <tr><td>Var_Biphasic_LOF</td><td class="mono">4.84 nM</td><td class="mono">0.21</td><td class="mono">4.9e-21</td><td class="mono">1.6e-16</td><td><span class="badge badge-warn">WARN</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="qc-list" aria-label="ELISA 4PL QC gates">
+            <span class="badge badge-warn">WARN HOOK_EFFECT_SUSPECTED (58.8%)</span>
+            <span class="badge badge-warn">WARN LACK_OF_FIT_4PL (p=2.04e-22)</span>
+            <span class="badge badge-warn">WARN POOR_FIT (R²=0.8124)</span>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>Local Reproduction (PowerShell 5.1 / Bash)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-elisa">Copy CLI Command</button>
+            </div>
+            <pre id="cmd-elisa">assaylink fit-elisa src/assaylink/samples/sample_elisa_hook_effect.csv --mode auto --fdr 0.05 --svg elisa_hook.svg --json elisa_hook.json</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- PANEL 4: SEC-HPLC -->
+      <article class="showcase-panel" role="tabpanel" id="panel-sec" aria-labelledby="tab-sec" hidden>
+        <div class="shot-card">
+          <button type="button" class="shot-btn" data-lightbox-src="assets/04-sec-emg-shoulder.png" data-lightbox-title="4. SEC-HPLC EMG Deconvolution — mAb_HMW_Shoulder_Deconv (HMW 16.56%, Monomer 80.53%)">
+            <img src="assets/04-sec-emg-shoulder.png" width="2880" height="2272" alt="AssayLink SEC-HPLC EMG deconvolution of mAb_HMW_Shoulder_Deconv resolving 16.56% HMW shoulder, 80.53% monomer, 2.92% LMW, Tf 1.03, N 2702, Rs 0.65" />
+          </button>
+          <div class="shot-bar">
+            <span>sample_sec_emg_shoulder.csv · EMG Deconv · AsLS · Monodisperse 97.6% PASS · Clipped 90.0% WARN</span>
+            <button type="button" class="btn btn-sm" data-lightbox-src="assets/04-sec-emg-shoulder.png" data-lightbox-title="4. SEC-HPLC EMG Deconvolution — mAb_HMW_Shoulder_Deconv (HMW 16.56%, Monomer 80.53%)">Inspect Full-Res</button>
+          </div>
+        </div>
+        <div class="readout-col">
+          <div>
+            <h3 class="readout-title">mAb_HMW_Shoulder_Deconv — EMG Shoulder Split</h3>
+            <p class="readout-sub">Resolved 1 hidden HMW shoulder (Monomer 80.53% vs 97.2% naive perpendicular drop)</p>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">Monomer Purity <span class="badge badge-fail">FAIL</span></div>
+              <div class="kpi-val">80.53%</div>
+              <div class="kpi-note">HMW 16.56% · LMW 2.92%</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">USP Tailing T_f</div>
+              <div class="kpi-val">1.03</div>
+              <div class="kpi-note">Target: 0.90 – 1.80</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Plates N (USP)</div>
+              <div class="kpi-val">2702</div>
+              <div class="kpi-note">FWHM 0.563 mL</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">Resolution R_s / Fit</div>
+              <div class="kpi-val">0.65 · R² 0.9998</div>
+              <div class="kpi-note">Baseline sep ≥ 1.50 · Perp 97.2%</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Species</th><th>V_R (mL)</th><th>Area%</th><th>T_f</th><th>R_s</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>HMW sh</strong></td><td class="mono">11.84</td><td class="mono">16.6%</td><td class="mono">0.97</td><td class="mono">—</td></tr>
+                <tr><td><strong>Monomer</strong></td><td class="mono">12.44</td><td class="mono">80.5%</td><td class="mono">1.03</td><td class="mono">0.65</td></tr>
+                <tr><td>LMW</td><td class="mono">14.32</td><td class="mono">2.9%</td><td class="mono">1.00</td><td class="mono">2.04</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="qc-list" aria-label="SEC QC gates">
+            <span class="badge badge-fail">FAIL LOW_MONOMER_PURITY (80.53%)</span>
+            <span class="badge badge-fail">FAIL HIGH_AGGREGATION (16.56%)</span>
+            <span class="badge badge-warn">WARN LOW_PEAK_RESOLUTION (R_s=0.65)</span>
+            <span class="badge badge-warn">WARN PEAK_FRONTING (lead/trail 0.99)</span>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>Local Reproduction (PowerShell 5.1 / Bash)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-sec">Copy CLI Command</button>
+            </div>
+            <pre id="cmd-sec">assaylink fit-sec src/assaylink/samples/sample_sec_emg_shoulder.csv --mode auto --baseline asls --svg sec_emg.svg --json sec_emg.json</pre>
+          </div>
+        </div>
+      </article>
+
+      <!-- PANEL 5: DRY-WET BRIDGE -->
+      <article class="showcase-panel" role="tabpanel" id="panel-bridge" aria-labelledby="tab-bridge" hidden>
+        <div class="shot-card">
+          <button type="button" class="shot-btn" data-lightbox-src="assets/05-dry-wet-bridge-figmol.png" data-lightbox-title="5. Dry-Wet Bridge — Binder_Campaign_P01 (96-Well QC Map, Calibration Scatter & FigMOL Export)">
+            <img src="assets/05-dry-wet-bridge-figmol.png" width="2880" height="2240" alt="AssayLink Dry-Wet Bridge showing Binder_Campaign_P01 96-well QC map with PASS 2, WARN 2, FAIL 3, well A1 Var_A1_Thermostab selected, and pIC50 calibration Pearson r 0.994" />
+          </button>
+          <div class="shot-bar">
+            <span>Binder_Campaign_P01 · Exports: wetlab_overlay.json, assay_link.json, Calibration SVG, Safe CSV, Biophysical Dossier, Audit JSON, methods.txt</span>
+            <button type="button" class="btn btn-sm" data-lightbox-src="assets/05-dry-wet-bridge-figmol.png" data-lightbox-title="5. Dry-Wet Bridge — Binder_Campaign_P01 (96-Well QC Map, Calibration Scatter & FigMOL Export)">Inspect Full-Res</button>
+          </div>
+        </div>
+        <div class="readout-col">
+          <div>
+            <h3 class="readout-title">Binder_Campaign_P01 — SeqClone → FigMOL Bridge</h3>
+            <p class="readout-sub">Selected A1: Var_A1_Thermostab (K_D=5.08 nM · T_m=74.2 °C · IC50=2.77 nM · Monomer=99.2%)</p>
+          </div>
+          <div class="kpi-grid">
+            <div class="kpi-box">
+              <div class="kpi-label">Plate QC Tally (7 Wells)</div>
+              <div class="kpi-val" style="font-size:14.5px;">PASS&nbsp;2 · WARN&nbsp;2 · FAIL&nbsp;3</div>
+              <div class="kpi-note">Wells A1–A6, B1 mapped collision-free</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-label">pIC50 (4PL) Calibration</div>
+              <div class="kpi-val">r = 0.994 · ρ = 1.000</div>
+              <div class="kpi-note">RMSE = 0.089 (n=5)</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Well</th><th>Construct</th><th>K_D</th><th>T_m</th><th>IC50</th><th>Mono</th><th>QC</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="mono">A1</td><td><strong>Var_A1_Thermostab</strong></td><td class="mono">5.08</td><td class="mono">74.2</td><td class="mono">2.77</td><td class="mono">99.2%</td><td><span class="badge">PASS</span></td></tr>
+                <tr><td class="mono">A2</td><td>Var_B2_CorePack</td><td class="mono">—</td><td class="mono">69.8</td><td class="mono">11.6</td><td class="mono">—</td><td><span class="badge">PASS</span></td></tr>
+                <tr><td class="mono">A3</td><td>WT_Binder</td><td class="mono">—</td><td class="mono">62.5</td><td class="mono">37.7</td><td class="mono">94.6%</td><td><span class="badge badge-warn">WARN</span></td></tr>
+                <tr><td class="mono">A4</td><td>Var_C3_Destab</td><td class="mono">—</td><td class="mono">51.4</td><td class="mono">167</td><td class="mono">77.4%</td><td><span class="badge badge-fail">FAIL</span></td></tr>
+                <tr><td class="mono">A5</td><td>Var_E5_SteepAgg</td><td class="mono">—</td><td class="mono">—</td><td class="mono">18.2</td><td class="mono">—</td><td><span class="badge badge-warn">WARN</span></td></tr>
+                <tr><td class="mono">A6</td><td>NegCtrl_Scramble</td><td class="mono">—</td><td class="mono">—</td><td class="mono">NS</td><td class="mono">—</td><td><span class="badge badge-fail">FAIL</span></td></tr>
+                <tr><td class="mono">B1</td><td>Var_D4_FlatOffTrap</td><td class="mono">≤0.482*</td><td class="mono">—</td><td class="mono">—</td><td class="mono">—</td><td><span class="badge badge-fail">FAIL</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>Local Reproduction (PowerShell 5.1 / Bash)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-bridge">Copy CLI Command</button>
+            </div>
+            <pre id="cmd-bridge">assaylink bridge-export --plate-map src/assaylink/samples/sample_seqclone_plate_map.json --spr src/assaylink/samples/sample_spr_binder_good.csv --dsf src/assaylink/samples/sample_nanodsf_variants.csv --elisa src/assaylink/samples/sample_elisa_4pl_plate.csv --sec src/assaylink/samples/sample_sec_monomer_batch.csv --out-dir ./bridge_out
+assaylink dossier-export --plate-map src/assaylink/samples/sample_seqclone_plate_map.json --spr src/assaylink/samples/sample_spr_binder_good.csv --dsf src/assaylink/samples/sample_nanodsf_variants.csv --elisa src/assaylink/samples/sample_elisa_4pl_plate.csv --sec src/assaylink/samples/sample_sec_monomer_batch.csv --out-dir ./dossier_out</pre>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- SOURCE INSTALLATION & PRIVACY BOUNDARY -->
+    <section id="install" class="section" aria-labelledby="install-heading">
+      <div class="section-head">
+        <h2 id="install-heading" data-i18n="install_heading">Local Installation &amp; Privacy Boundary</h2>
+        <span class="section-meta">Python &gt;= 3.11 · Prebuilt UI bundled · Zero Node.js required</span>
+      </div>
+
+      <div class="notice-bar is-amber" role="note">
+        <div>
+          <span class="notice-tag">PyPI Status: Not Yet Published (HTTP 404)</span>
+          <span data-i18n="pypi_notice">
+            Install AssayLink directly from the GitHub source checkout below rather than running a PyPI package-name install.
+          </span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h3>Quick Start (Windows PowerShell 5.1 / macOS / Linux)</h3>
+          <p>Commands use independent lines (compatible with Windows PowerShell 5.1 with no <code>&amp;&amp;</code> chaining). On macOS/Linux, activate via <code>source .venv/bin/activate</code>.</p>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>Clone, Install &amp; Launch on 127.0.0.1</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-install">Copy Install Commands</button>
+            </div>
+            <pre id="cmd-install">git clone https://github.com/cihebiyql/assaylink.git
+cd assaylink
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+assaylink open --port 8768 --offline</pre>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>100% Offline Local-First &amp; Zero-GPL Architecture</h3>
+          <ul class="check-list">
+            <li><strong>Loopback Only (<code>127.0.0.1</code>)</strong>: Zero outbound external network calls, zero telemetry, zero external CDN scripts or fonts.</li>
+            <li><strong>Constant-Time Auth &amp; Isolation</strong>: Random per-process <code>X-AssayLink-Token</code> header (<code>secrets.compare_digest</code>) and per-tab <code>X-AssayLink-Session</code> LRU engine pools with 25 MB JSON / 50 MB upload caps.</li>
+            <li><strong>Air-Gap Mode</strong>: <code>--offline</code> / <code>ASSAYLINK_OFFLINE=1</code>; exported HTML5 dossiers enforce <code>default-src 'none'; script-src 'none'</code>.</li>
+            <li><strong>Legal Format &amp; License Gate</strong>: Ingests CSV, TSV, TXT, macro-free XLSX, and Allotrope ASM JSON; blocks <code>.blr</code>/<code>.res</code>/<code>.bfr</code>/<code>.fdr</code>/<code>.xps</code>/<code>.xlsm</code> and enforces MIT/BSD/Apache-only CI compliance (zero GPL/AGPL/NC).</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMPLETE SURFACE INVENTORY -->
+    <section id="surfaces" class="section" aria-labelledby="surfaces-heading">
+      <div class="section-head">
+        <h2 id="surfaces-heading" data-i18n="surfaces_heading">Complete Surface Inventory (v0.2.0)</h2>
+        <span class="section-meta">AST &amp; runtime verified · 10 CLI · 9 MCP · 21 HTTP + /assets · 10 samples</span>
+      </div>
+
+      <div class="tablist" role="tablist" aria-label="Surface inventory sections" data-tabgroup="surfaces">
+        <button type="button" class="tab-btn" role="tab" id="rtab-cli" aria-selected="true" aria-controls="rpanel-cli">10 CLI Commands</button>
+        <button type="button" class="tab-btn" role="tab" id="rtab-mcp" aria-selected="false" aria-controls="rpanel-mcp" tabindex="-1">9 MCP Tools</button>
+        <button type="button" class="tab-btn" role="tab" id="rtab-http" aria-selected="false" aria-controls="rpanel-http" tabindex="-1">21 Local HTTP Routes (+ /assets)</button>
+        <button type="button" class="tab-btn" role="tab" id="rtab-samples" aria-selected="false" aria-controls="rpanel-samples" tabindex="-1">10 Synthetic Datasets</button>
+      </div>
+
+      <div class="ref-panel" role="tabpanel" id="rpanel-cli" aria-labelledby="rtab-cli">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Command</th><th>Group</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">1</td><td class="mono">assaylink version</td><td>Top-level</td><td>Print package version and MIT/zero-GPL local-first compliance mode</td></tr>
+              <tr><td class="mono">2</td><td class="mono">assaylink open [--port 8768] [--offline] [--no-browser]</td><td>Top-level</td><td>Launch local-only (127.0.0.1) FastAPI + bundled React Web Workbench</td></tr>
+              <tr><td class="mono">3</td><td class="mono">assaylink fit-spr &lt;file&gt; [--model auto|1to1|mtl|two_state]</td><td>Top-level</td><td>Fit global SPR/BLI kinetics with AICc/BIC model selection and QC alarms</td></tr>
+              <tr><td class="mono">4</td><td class="mono">assaylink fit-dsf &lt;file&gt; [--ref &lt;id&gt;] [--model auto|single|dual]</td><td>Top-level</td><td>Fit nanoDSF/DSF 350/330 nm curves (Tm1/Tm2, ΔTm, T_onset, T_agg)</td></tr>
+              <tr><td class="mono">5</td><td class="mono">assaylink fit-elisa &lt;file&gt; [--mode auto|inhibition|activation]</td><td>Top-level</td><td>Fit 4PL dose-response with BH-FDR, Lack-of-Fit F-test, and Hook detection</td></tr>
+              <tr><td class="mono">6</td><td class="mono">assaylink fit-sec &lt;file&gt; [--mode auto|emg|gaussian|perpendicular]</td><td>Top-level</td><td>Deconvolve and integrate SEC-HPLC traces with USP Tf, N, Rs QC</td></tr>
+              <tr><td class="mono">7</td><td class="mono">assaylink dossier-export [--plate-map --spr --dsf --elisa --sec]</td><td>Top-level</td><td>Export offline single-file HTML5 Biophysical Dossier + JSON audit</td></tr>
+              <tr><td class="mono">8</td><td class="mono">assaylink bridge-export [--plate-map --spr --dsf --elisa --sec]</td><td>Top-level</td><td>Export FigMOL wetlab_overlay.json, assay_link.json, SVG, safe CSV &amp; methods.txt</td></tr>
+              <tr><td class="mono">9</td><td class="mono">assaylink mcp serve [--transport stdio]</td><td>mcp</td><td>Run the 9-tool MCP stdio server (equivalent to assaylink-mcp)</td></tr>
+              <tr><td class="mono">10</td><td class="mono">assaylink mcp install [workbuddy|claude|claude-code|cursor]</td><td>mcp</td><td>Generate or install MCP client configuration with automatic backup</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ref-panel" role="tabpanel" id="rpanel-mcp" aria-labelledby="rtab-mcp" hidden>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>MCP Tool (assaylink-mcp)</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">1</td><td class="mono">list_assay_samples</td><td>List the 10 bundled synthetic validation datasets and current session state</td></tr>
+              <tr><td class="mono">2</td><td class="mono">fit_spr_kinetics</td><td>Global SPR/BLI fitting (auto, 1to1, mtl, two_state) with industrial QC alarms</td></tr>
+              <tr><td class="mono">3</td><td class="mono">fit_nanodsf_thermal</td><td>Single vs dual-domain nanoDSF Tm + backreflection/turbidity T_agg fitting</td></tr>
+              <tr><td class="mono">4</td><td class="mono">fit_elisa_4pl</td><td>4PL ELISA/viability fitting with BH-FDR, Lack-of-Fit F-test, and Hook detection</td></tr>
+              <tr><td class="mono">5</td><td class="mono">integrate_sec_chromatogram</td><td>SEC-HPLC EMG/Gaussian/perpendicular deconvolution and USP Tf/N/Rs QC</td></tr>
+              <tr><td class="mono">6</td><td class="mono">import_seqclone_plate_map</td><td>Load collision-free seqclone_plate_map_v1 / seqclone_plate_map_v2 JSON</td></tr>
+              <tr><td class="mono">7</td><td class="mono">export_figmol_wetlab_overlay</td><td>Write wetlab_overlay.json, assay_link.json, calibration SVG, CSV &amp; methods.txt</td></tr>
+              <tr><td class="mono">8</td><td class="mono">export_assay_svg</td><td>Write publication-grade editable pure-vector SVG for any loaded modality</td></tr>
+              <tr><td class="mono">9</td><td class="mono">export_biophysical_dossier</td><td>Write air-gap-safe HTML5 Biophysical Dossier + JSON audit payload</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ref-panel" role="tabpanel" id="rpanel-http" aria-labelledby="rtab-http" hidden>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Group</th><th>Method</th><th>Path</th><th>Auth</th><th>Purpose</th></tr></thead>
+            <tbody>
+              <tr><td>Public (5)</td><td class="mono">GET</td><td class="mono">/</td><td>None</td><td>Serve bundled workbench HTML with per-process session token meta</td></tr>
+              <tr><td>Public (5)</td><td class="mono">GET</td><td class="mono">/api/health</td><td>None</td><td>Minimal liveness probe ({"ok": true})</td></tr>
+              <tr><td>Public (5)</td><td class="mono">GET</td><td class="mono">/robots.txt</td><td>None</td><td>Static crawler policy (never injects token)</td></tr>
+              <tr><td>Public (5)</td><td class="mono">GET</td><td class="mono">/sitemap.xml</td><td>None</td><td>Static XML sitemap (never injects token)</td></tr>
+              <tr><td>Public (5)</td><td class="mono">GET</td><td class="mono">/llms.txt</td><td>None</td><td>Static AI-agent summary (byte-identical to root llms.txt)</td></tr>
+              <tr><td>Mount (1)</td><td class="mono">MOUNT</td><td class="mono">/assets</td><td>None</td><td>Built JS/CSS static bundle from src/assaylink/static_ui/assets/</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">GET</td><td class="mono">/api/catalog</td><td class="mono">X-AssayLink-Token</td><td>Version, offline flag, sample catalog, and per-tab loaded state</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/session/reset</td><td class="mono">X-AssayLink-Token</td><td>Reset loaded fits and plate-map state for the active tab session</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">GET</td><td class="mono">/api/sample/{sample_name}</td><td class="mono">X-AssayLink-Token</td><td>Fetch an allowlisted bundled synthetic sample dataset</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/spr/fit · /api/spr/refit</td><td class="mono">X-AssayLink-Token</td><td>Parse/fit SPR/BLI dataset or refit under another kinetic model</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/thermal/fit · /api/thermal/refit</td><td class="mono">X-AssayLink-Token</td><td>Parse/fit nanoDSF dataset or refit (auto, single, dual)</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/dose-response/fit · /api/dose-response/refit</td><td class="mono">X-AssayLink-Token</td><td>Parse/fit 4PL dataset or refit with new direction/FDR</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/sec/fit · /api/sec/refit</td><td class="mono">X-AssayLink-Token</td><td>Parse/deconvolve SEC chromatogram or refit mode/baseline</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/upload</td><td class="mono">X-AssayLink-Token</td><td>Multipart file upload (50 MB cap, legal open formats only)</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/bridge/plate-map · /api/bridge/package</td><td class="mono">X-AssayLink-Token</td><td>Inline SeqClone plate-map ingestion and FigMOL handoff package</td></tr>
+              <tr><td>Protected (16)</td><td class="mono">POST</td><td class="mono">/api/export/svg · /api/dossier/build</td><td class="mono">X-AssayLink-Token</td><td>Render publication SVG or build offline HTML5 Biophysical Dossier</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ref-panel" role="tabpanel" id="rpanel-samples" aria-labelledby="rtab-samples" hidden>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>File (src/assaylink/samples/)</th><th>Modality</th><th>Benchmark Purpose</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">1</td><td class="mono">sample_spr_binder_good.csv</td><td>SPR</td><td>6-conc 1:1 Langmuir titration + 0 nM blank (K_D ≈ 4.89 nM)</td></tr>
+              <tr><td class="mono">2</td><td class="mono">sample_spr_flat_dissociation_trap.csv</td><td>SPR</td><td>QC trap: &lt;5% dissociation decay censoring + local Rmax spread &gt;1.25×</td></tr>
+              <tr><td class="mono">3</td><td class="mono">sample_spr_mtl_transport.csv</td><td>SPR</td><td>Mass-Transport-Limited titration (Da ≈ 6.9–7.2, AICc auto-selection)</td></tr>
+              <tr><td class="mono">4</td><td class="mono">sample_nanodsf_variants.csv</td><td>nanoDSF</td><td>4-variant single-domain F350/F330 melt (WT 62.5 °C, Var_A1 74.2 °C)</td></tr>
+              <tr><td class="mono">5</td><td class="mono">sample_nanodsf_mab_dual_tm_tagg.csv</td><td>nanoDSF</td><td>3-mAb Fab+Fc dual-domain Tm1/Tm2 + scattering T_agg colloidal risk</td></tr>
+              <tr><td class="mono">6</td><td class="mono">sample_elisa_4pl_plate.csv</td><td>ELISA 4PL</td><td>6-variant × 9-dose × 3-rep plate with steep Hill &amp; inactive control</td></tr>
+              <tr><td class="mono">7</td><td class="mono">sample_elisa_hook_effect.csv</td><td>ELISA 4PL</td><td>3-variant activation plate: Clean 4PL, Hook/Prozone rebound, Biphasic LOF</td></tr>
+              <tr><td class="mono">8</td><td class="mono">sample_sec_monomer_batch.csv</td><td>SEC-HPLC</td><td>3-variant Superdex 200 UV280 traces with linear baseline drift</td></tr>
+              <tr><td class="mono">9</td><td class="mono">sample_sec_emg_shoulder.csv</td><td>SEC-HPLC</td><td>Monodisperse EMG, unresolved HMW shoulder, high-tailing clipped stress</td></tr>
+              <tr><td class="mono">10</td><td class="mono">sample_seqclone_plate_map.json</td><td>Bridge</td><td>seqclone_plate_map_v1 96-well mapping with computational predictions</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4-SUITE ECOSYSTEM MATRIX -->
+    <section id="ecosystem" class="section" aria-labelledby="eco-heading">
+      <div class="section-head">
+        <h2 id="eco-heading" data-i18n="eco_heading">Open-Source Protein Design Suite Matrix</h2>
+        <span class="section-meta">MIT License · Local-first dry-wet workflow</span>
+      </div>
+      <div class="suite-grid">
+        <div class="suite-card">
+          <div class="suite-card-title">1. FigMOL</div>
+          <div class="suite-card-desc">3D protein structure inspection, non-covalent interactions, design triage &amp; wet-lab residue overlay.</div>
+          <div class="suite-card-links">
+            <a href="https://cihebiyql.github.io/figmol/">Showcase</a>
+            <a href="https://github.com/cihebiyql/figmol">GitHub</a>
+          </div>
+        </div>
+        <div class="suite-card">
+          <div class="suite-card-title">2. SeqClone</div>
+          <div class="suite-card-desc">Multiple sequence alignment, antibody numbering &amp; 96/384-well batch cloning plate maps.</div>
+          <div class="suite-card-links">
+            <a href="https://cihebiyql.github.io/seqclone/">Showcase</a>
+            <a href="https://github.com/cihebiyql/seqclone">GitHub</a>
+          </div>
+        </div>
+        <div class="suite-card">
+          <div class="suite-card-title">3. FigDock</div>
+          <div class="suite-card-desc">Local molecular docking, ligand pose inspection &amp; structure-based virtual screening.</div>
+          <div class="suite-card-links">
+            <a href="https://cihebiyql.github.io/figdock/">Showcase</a>
+            <a href="https://github.com/cihebiyql/figdock">GitHub</a>
+          </div>
+        </div>
+        <div class="suite-card is-current">
+          <div class="suite-card-title">4. AssayLink (Current)</div>
+          <div class="suite-card-desc">SPR/BLI, nanoDSF, 4PL ELISA &amp; SEC-HPLC curve fitting, offline HTML dossiers &amp; dry-wet bridge.</div>
+          <div class="suite-card-links">
+            <a href="https://cihebiyql.github.io/assaylink/">Showcase</a>
+            <a href="https://github.com/cihebiyql/assaylink">GitHub</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- LICENSE & CITATION -->
+    <section id="citation" class="section" aria-labelledby="cite-heading">
+      <div class="section-head">
+        <h2 id="cite-heading" data-i18n="cite_heading">License &amp; Citation</h2>
+        <span class="section-meta">MIT License · Synchronized with CITATION.cff</span>
+      </div>
+      <div class="two-col">
+        <div class="card">
+          <h3>Open-Source MIT License</h3>
+          <p>AssayLink is released under the <strong>MIT License</strong> with automated CI enforcement forbidding GPL, AGPL, and non-commercial dependencies across Python and frontend lockfiles.</p>
+          <p>
+            <a href="https://github.com/cihebiyql/assaylink/blob/main/LICENSE">LICENSE</a> ·
+            <a href="https://github.com/cihebiyql/assaylink/blob/main/THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> ·
+            <a href="https://github.com/cihebiyql/assaylink/blob/main/SECURITY.md">SECURITY.md</a> ·
+            <a href="https://github.com/cihebiyql/assaylink/blob/main/CITATION.cff">CITATION.cff</a>
+          </p>
+        </div>
+        <div class="cmd-box">
+          <div class="cmd-head">
+            <span>BibTeX (Aligned verbatim with CITATION.cff)</span>
+            <button type="button" class="btn btn-sm" data-copy-target="bibtex-block">Copy BibTeX</button>
+          </div>
+          <pre id="bibtex-block">@software{yu_assaylink,
+  author = {Yu, Qiule},
+  title = {AssayLink: Local-First Biophysical Curve Fitting \&amp; Dry-Wet Closed-Loop Workbench},
+  version = {0.2.0},
+  license = {MIT},
+  url = {https://github.com/cihebiyql/assaylink}
+}</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>AssayLink v0.2.0</strong> · Copyright © 2026 Qiule Yu · MIT License · Local-first on <code>127.0.0.1</code>
+      </div>
+      <div class="footer-links">
+        <a href="https://cihebiyql.github.io/figmol/">FigMOL</a>
+        <a href="https://cihebiyql.github.io/seqclone/">SeqClone</a>
+        <a href="https://cihebiyql.github.io/figdock/">FigDock</a>
+        <a href="https://cihebiyql.github.io/assaylink/">AssayLink</a>
+        <a href="https://github.com/cihebiyql/assaylink">GitHub</a>
+        <a href="https://cihebiyql.github.io/assaylink/llms.txt">llms.txt</a>
+        <a href="https://cihebiyql.github.io/assaylink/sitemap.xml">sitemap.xml</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- SINGLE-LAYER LIGHTBOX MODAL (DEPTH 1) -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title" hidden>
+    <div class="lightbox-dialog">
+      <div class="lightbox-header">
+        <span class="lightbox-title" id="lightbox-title">Screenshot Preview</span>
+        <button type="button" class="btn btn-sm" id="lightbox-close">Close (Esc)</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" src="" alt="" />
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      /* Theme toggle */
+      var root = document.documentElement;
+      var themeBtn = document.getElementById("theme-toggle");
+      function applyTheme(theme) {
+        if (theme === "dark") {
+          root.setAttribute("data-theme", "dark");
+          themeBtn.textContent = "Light";
+        } else {
+          root.removeAttribute("data-theme");
+          themeBtn.textContent = "Dark";
+        }
+      }
+      try {
+        var savedTheme = localStorage.getItem("assaylink-site-theme");
+        if (savedTheme === "dark") applyTheme("dark");
+      } catch (e) {}
+      themeBtn.addEventListener("click", function () {
+        var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        applyTheme(next);
+        try { localStorage.setItem("assaylink-site-theme", next); } catch (e) {}
+      });
+
+      /* Bilingual heading toggle (EN / 中文) */
+      var langBtn = document.getElementById("lang-toggle");
+      var i18n = {
+        en: {
+          hero_title: "Biophysical Wet-Lab Curve Fitting & Dry-Wet Closed-Loop Workbench",
+          hero_en: "Clean-room SciPy/lmfit fitting for SPR/BLI global kinetics, nanoDSF dual-domain thermal stability, 4PL ELISA potency, and SEC-HPLC EMG deconvolution—bridging SeqClone plates directly to FigMOL 3D wet-lab overlays on 127.0.0.1.",
+          cta_showcase: "Explore Interactive Showcase",
+          cta_install: "Install from Source",
+          cta_surfaces: "CLI / MCP / HTTP Reference",
+          showcase_heading: "Interactive Static Showcase",
+          install_heading: "Local Installation & Privacy Boundary",
+          surfaces_heading: "Complete Surface Inventory (v0.2.0)",
+          eco_heading: "Open-Source Protein Design Suite Matrix",
+          cite_heading: "License & Citation"
+        },
+        zh: {
+          hero_title: "AssayLink — 本地优先的生物物理曲线拟合与干湿闭环工作台",
+          hero_en: "基于 SciPy/lmfit 洁净室实现 SPR/BLI 全局动力学、nanoDSF 双域热稳定、4PL ELISA 与 SEC-HPLC EMG 分峰纯度分析，在 127.0.0.1 本地无缝衔接 SeqClone 孔板与 FigMOL 三维回写。",
+          cta_showcase: "浏览交互式场景演示",
+          cta_install: "源码安装与离线运行",
+          cta_surfaces: "CLI / MCP / HTTP 速览",
+          showcase_heading: "交互式静态场景浏览器",
+          install_heading: "本地源码安装与离线隐私边界",
+          surfaces_heading: "全量接口与数据集清单 (v0.2.0)",
+          eco_heading: "开源蛋白设计四套件生态矩阵",
+          cite_heading: "MIT 许可证与学术引用"
+        }
+      };
+      var currentLang = "en";
+      langBtn.addEventListener("click", function () {
+        currentLang = currentLang === "en" ? "zh" : "en";
+        langBtn.textContent = currentLang === "en" ? "中文" : "EN";
+        var dict = i18n[currentLang];
+        document.querySelectorAll("[data-i18n]").forEach(function (el) {
+          var key = el.getAttribute("data-i18n");
+          if (dict[key]) el.textContent = dict[key];
+        });
+      });
+
+      /* Tablist controller (keyboard accessible) */
+      document.querySelectorAll("[data-tabgroup]").forEach(function (tablist) {
+        var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
+        function activate(tab) {
+          tabs.forEach(function (t) {
+            var active = t === tab;
+            t.setAttribute("aria-selected", active ? "true" : "false");
+            t.tabIndex = active ? 0 : -1;
+            var panel = document.getElementById(t.getAttribute("aria-controls"));
+            if (panel) panel.hidden = !active;
+          });
+        }
+        tabs.forEach(function (tab, idx) {
+          tab.addEventListener("click", function () { activate(tab); });
+          tab.addEventListener("keydown", function (ev) {
+            var targetIdx = null;
+            if (ev.key === "ArrowRight") targetIdx = (idx + 1) % tabs.length;
+            else if (ev.key === "ArrowLeft") targetIdx = (idx - 1 + tabs.length) % tabs.length;
+            else if (ev.key === "Home") targetIdx = 0;
+            else if (ev.key === "End") targetIdx = tabs.length - 1;
+            if (targetIdx !== null) {
+              ev.preventDefault();
+              activate(tabs[targetIdx]);
+              tabs[targetIdx].focus();
+            }
+          });
+        });
+      });
+
+      /* Copy buttons */
+      document.querySelectorAll("[data-copy-target]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var target = document.getElementById(btn.getAttribute("data-copy-target"));
+          if (!target) return;
+          var text = target.textContent || "";
+          var original = btn.textContent;
+          function markCopied() {
+            btn.textContent = "Copied";
+            window.setTimeout(function () { btn.textContent = original; }, 1600);
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(markCopied).catch(markCopied);
+          } else {
+            var ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); } catch (e) {}
+            document.body.removeChild(ta);
+            markCopied();
+          }
+        });
+      });
+
+      /* Single-layer Lightbox */
+      var lightbox = document.getElementById("lightbox");
+      var lbImg = document.getElementById("lightbox-img");
+      var lbTitle = document.getElementById("lightbox-title");
+      var lbClose = document.getElementById("lightbox-close");
+      var lastTrigger = null;
+
+      function openLightbox(src, title, trigger) {
+        lastTrigger = trigger || null;
+        lbImg.src = src;
+        lbImg.alt = title;
+        lbTitle.textContent = title;
+        lightbox.hidden = false;
+        lbClose.focus();
+      }
+      function closeLightbox() {
+        if (lightbox.hidden) return;
+        lightbox.hidden = true;
+        lbImg.removeAttribute("src");
+        if (lastTrigger && typeof lastTrigger.focus === "function") {
+          lastTrigger.focus();
+        }
+      }
+      document.querySelectorAll("[data-lightbox-src]").forEach(function (el) {
+        el.addEventListener("click", function () {
+          openLightbox(
+            el.getAttribute("data-lightbox-src"),
+            el.getAttribute("data-lightbox-title") || "AssayLink Screenshot",
+            el
+          );
+        });
+      });
+      lbClose.addEventListener("click", closeLightbox);
+      lightbox.addEventListener("click", function (ev) {
+        if (ev.target === lightbox) closeLightbox();
+      });
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") closeLightbox();
+      });
+    })();
+  </script>
+</body>
+</html>

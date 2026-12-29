@@ -1,13 +1,15 @@
-import { type ChangeEvent, Fragment, useMemo, useRef, useState } from 'react';
-import { Download, FileJson, FileSpreadsheet, FileText, GitMerge, PlayCircle, Upload } from 'lucide-react';
+import { type ChangeEvent, Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Download, FileCheck2, FileJson, FileSpreadsheet, FileText, GitMerge, PlayCircle, Upload } from 'lucide-react';
 import { assaylinkApi, BridgePackageResult, downloadTextFile } from '../api/client';
-import { fmtSci, QcPill } from './QcBadge';
+import { arrayExtent, fmtSci, QcPill } from './QcBadge';
 
 interface Props {
   lang: 'zh' | 'en';
   bridgePkg: BridgePackageResult | null;
+  calMetric: 'auto' | 'kd' | 'xc50' | 'tm';
   onRunFullDemo: () => Promise<void>;
   onRefreshBridge: (metric: 'auto' | 'kd' | 'xc50' | 'tm') => Promise<void>;
+  onPlateMapUploaded: (res: { demo_cleared?: boolean }) => void;
   onError: (msg: string | null) => void;
 }
 
@@ -16,19 +18,50 @@ const COLS_96 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const ROWS_384 = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'];
 const COLS_384 = Array.from({ length: 24 }, (_, i) => i + 1);
 
-export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBridge, onError }: Props) {
+export function BridgeHandoffPanel({
+  lang,
+  bridgePkg,
+  calMetric,
+  onRunFullDemo,
+  onRefreshBridge,
+  onPlateMapUploaded,
+  onError,
+}: Props) {
   const [busy, setBusy] = useState(false);
-  const [calMetric, setCalMetric] = useState<'auto' | 'kd' | 'xc50' | 'tm'>('xc50');
   const [selectedWell, setSelectedWell] = useState<string | null>(null);
+  const [activePlate, setActivePlate] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const plates = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const fallbackPlate = bridgePkg?.overlay.plate_name || 'Plate_1';
+    for (const c of bridgePkg?.overlay.constructs ?? []) {
+      const pname = c.plate || fallbackPlate;
+      if (!seen.has(pname)) {
+        seen.add(pname);
+        list.push(pname);
+      }
+    }
+    return list;
+  }, [bridgePkg]);
+
+  const effectivePlate = activePlate && plates.includes(activePlate) ? activePlate : plates[0] ?? null;
+
+  useEffect(() => {
+    setSelectedWell(null);
+  }, [effectivePlate, bridgePkg?.overlay.plate_name]);
 
   const wellIndex = useMemo(() => {
     const map = new Map<string, BridgePackageResult['overlay']['constructs'][number]>();
+    const fallbackPlate = bridgePkg?.overlay.plate_name || 'Plate_1';
     for (const c of bridgePkg?.overlay.constructs ?? []) {
+      const pname = c.plate || fallbackPlate;
+      if (effectivePlate && pname !== effectivePlate) continue;
       if (c.well) map.set(c.well.toUpperCase(), c);
     }
     return map;
-  }, [bridgePkg]);
+  }, [bridgePkg, effectivePlate]);
 
   const activeConstruct = selectedWell ? wellIndex.get(selectedWell) ?? null : null;
 
@@ -42,7 +75,6 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
   };
 
   const handleMetricChange = async (m: 'auto' | 'kd' | 'xc50' | 'tm') => {
-    setCalMetric(m);
     setBusy(true);
     try {
       await onRefreshBridge(m);
@@ -57,13 +89,37 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
     setBusy(true);
     onError(null);
     try {
-      await assaylinkApi.uploadFile('plate_map', file);
+      const res = (await assaylinkApi.uploadFile('plate_map', file)) as { demo_cleared?: boolean };
+      onPlateMapUploaded(res);
       await onRefreshBridge(calMetric);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
       e.target.value = '';
+    }
+  };
+
+  const handleExportDossier = async (kind: 'html' | 'json') => {
+    setBusy(true);
+    onError(null);
+    try {
+      const dos = await assaylinkApi.buildDossier({
+        sample_id: activeConstruct?.construct_id,
+      });
+      if (kind === 'html') {
+        downloadTextFile(`${dos.filename_stem}_biophysical_dossier.html`, dos.html, 'text/html;charset=utf-8');
+      } else {
+        downloadTextFile(
+          `${dos.filename_stem}_dossier_audit.json`,
+          JSON.stringify(dos.audit_json, null, 2),
+          'application/json;charset=utf-8',
+        );
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -80,8 +136,8 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
     const ph = H - mt - mb;
     const xs = cal.pairs.map((p) => p.predicted);
     const ys = cal.pairs.map((p) => p.measured);
-    const lo = Math.min(...xs, ...ys);
-    const hi = Math.max(...xs, ...ys);
+    const [xLo, xHi] = arrayExtent(xs);
+    const [lo, hi] = arrayExtent(ys, xLo, xHi);
     const pad = Math.max(0.3, (hi - lo) * 0.16);
     const minV = lo - pad;
     const maxV = hi + pad;
@@ -158,6 +214,21 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
                 <FileJson className="w-3.5 h-3.5" />
                 FigMOL wetlab_overlay.json
               </button>
+              {bridgePkg.triage_sidecar && (
+                <button
+                  onClick={() =>
+                    downloadTextFile(
+                      'assay_link.json',
+                      JSON.stringify(bridgePkg.triage_sidecar, null, 2),
+                      'application/json;charset=utf-8',
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileJson className="w-3.5 h-3.5" />
+                  assay_link.json
+                </button>
+              )}
               <button
                 onClick={() =>
                   downloadTextFile(`${bridgePkg.overlay.plate_name}_calibration.svg`, bridgePkg.calibration_svg, 'image/svg+xml;charset=utf-8')
@@ -177,6 +248,24 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
                 Safe CSV
               </button>
               <button
+                data-testid="export-dossier-html"
+                disabled={busy}
+                onClick={() => void handleExportDossier('html')}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                {lang === 'zh' ? '全套质检报告 (.html)' : 'Biophysical Dossier'}
+              </button>
+              <button
+                data-testid="export-dossier-json"
+                disabled={busy}
+                onClick={() => void handleExportDossier('json')}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                Audit JSON
+              </button>
+              <button
                 onClick={() =>
                   downloadTextFile(`${bridgePkg.overlay.plate_name}_methods.txt`, bridgePkg.methods_txt, 'text/plain;charset=utf-8')
                 }
@@ -191,11 +280,30 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
           {/* 96/384-Well Plate Map + Calibration Scatter */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="xl:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-xs">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-3">
-                {lang === 'zh'
-                  ? `SeqClone ${bridgePkg.overlay.plate_format} 孔板湿实验质控映射`
-                  : `SeqClone ${bridgePkg.overlay.plate_format}-Well Wet-Lab QC Map`}
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                  {lang === 'zh'
+                    ? `SeqClone ${bridgePkg.overlay.plate_format} 孔板湿实验质控映射`
+                    : `SeqClone ${bridgePkg.overlay.plate_format}-Well Wet-Lab QC Map`}
+                </h3>
+                {plates.length > 1 && (
+                  <div className="flex flex-wrap gap-1">
+                    {plates.map((pname) => (
+                      <button
+                        key={pname}
+                        onClick={() => setActivePlate(pname)}
+                        className={`px-2 py-0.5 rounded-lg text-[10.5px] font-mono font-semibold cursor-pointer ${
+                          effectivePlate === pname
+                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {pname}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               {(() => {
                 const is384 = bridgePkg.overlay.plate_format === 384;
                 const plateRows = is384 ? ROWS_384 : ROWS_96;
@@ -245,9 +353,29 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
               {activeConstruct && (
                 <div className="mt-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <span className="font-bold text-slate-900 dark:text-slate-100">{activeConstruct.well} · {activeConstruct.construct_id}</span>
+                    <span className="font-bold text-slate-900 dark:text-slate-100">
+                      {activeConstruct.plate ? `${activeConstruct.plate}:` : ''}
+                      {activeConstruct.well} · {activeConstruct.construct_id}
+                    </span>
                     <div className="text-[11px] font-mono text-slate-600 dark:text-slate-300 mt-0.5">
-                      K_D={fmtSci(activeConstruct.kd_nm, 3)} nM · T_m={activeConstruct.tm_c?.toFixed(1) ?? '—'} °C · {activeConstruct.xc50_metric ?? 'IC50'}={fmtSci(activeConstruct.xc50_nm, 3)} nM · Monomer={activeConstruct.monomer_pct?.toFixed(1) ?? '—'}%
+                      K_D=
+                      {activeConstruct.kd_nm !== null
+                        ? `${fmtSci(activeConstruct.kd_nm, 3)} nM`
+                        : activeConstruct.kd_nm_upper_bound !== null
+                          ? `≤${fmtSci(activeConstruct.kd_nm_upper_bound, 3)}* nM`
+                          : '—'}{' '}
+                      · T_m={activeConstruct.tm_c?.toFixed(1) ?? '—'} °C
+                      {activeConstruct.tm2_c !== null && activeConstruct.tm2_c !== undefined ? ` / ${activeConstruct.tm2_c.toFixed(1)} °C` : ''}
+                      {activeConstruct.t_agg_c !== null && activeConstruct.t_agg_c !== undefined ? ` (T_agg ${activeConstruct.t_agg_c.toFixed(1)}°C)` : ''}{' '}
+                      · {activeConstruct.xc50_metric ?? 'IC50'}=
+                      {activeConstruct.xc50_nm !== null
+                        ? `${fmtSci(activeConstruct.xc50_nm, 3)} nM`
+                        : activeConstruct.qc_alarms.some((a) => a.startsWith('4PL:CENSORED'))
+                          ? 'Censored'
+                          : activeConstruct.fdr_pass === false
+                            ? 'NS'
+                            : '—'}{' '}
+                      · Monomer={activeConstruct.monomer_pct?.toFixed(1) ?? '—'}%
                     </div>
                   </div>
                   <QcPill status={activeConstruct.overall_qc} size="xs" />
@@ -267,17 +395,26 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
                       ['kd', 'pK_D (SPR)'],
                       ['tm', 'T_m (°C)'],
                     ] as const
-                  ).map(([m, lbl]) => (
-                    <button
-                      key={m}
-                      onClick={() => handleMetricChange(m)}
-                      className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                        calMetric === m ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                      }`}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
+                  ).map(([m, lbl]) => {
+                    const active =
+                      calMetric === m ||
+                      (calMetric === 'auto' &&
+                        ((m === 'xc50' && bridgePkg.overlay.calibration.metric.includes('xc50')) ||
+                          (m === 'kd' && bridgePkg.overlay.calibration.metric.includes('kd')) ||
+                          (m === 'tm' && bridgePkg.overlay.calibration.metric.includes('tm'))));
+                    return (
+                      <button
+                        key={m}
+                        disabled={busy}
+                        onClick={() => void handleMetricChange(m)}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold cursor-pointer disabled:opacity-45 ${
+                          active ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -359,8 +496,11 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
               </thead>
               <tbody>
                 {bridgePkg.overlay.constructs.map((c) => (
-                  <tr key={c.construct_id} className="border-b border-slate-100 dark:border-slate-800/60">
-                    <td className="py-1.5 font-mono text-slate-500">{c.well ?? '—'}</td>
+                  <tr key={`${c.plate ?? ''}-${c.construct_id}`} className="border-b border-slate-100 dark:border-slate-800/60">
+                    <td className="py-1.5 font-mono text-slate-500">
+                      {plates.length > 1 && c.plate ? `${c.plate}:` : ''}
+                      {c.well ?? '—'}
+                    </td>
                     <td className="py-1.5 font-semibold text-slate-900 dark:text-slate-100">{c.construct_id}</td>
                     <td className="py-1.5 font-mono">
                       {c.kd_nm !== null
@@ -370,7 +510,15 @@ export function BridgeHandoffPanel({ lang, bridgePkg, onRunFullDemo, onRefreshBr
                           : '—'}
                     </td>
                     <td className="py-1.5 font-mono">{c.tm_c !== null ? c.tm_c.toFixed(1) : '—'}</td>
-                    <td className="py-1.5 font-mono">{c.xc50_nm !== null ? fmtSci(c.xc50_nm, 3) : c.fdr_pass === false ? 'NS' : '—'}</td>
+                    <td className="py-1.5 font-mono">
+                      {c.xc50_nm !== null
+                        ? fmtSci(c.xc50_nm, 3)
+                        : c.qc_alarms.some((a) => a.startsWith('4PL:CENSORED'))
+                          ? 'Censored'
+                          : c.fdr_pass === false
+                            ? 'NS'
+                            : '—'}
+                    </td>
                     <td className="py-1.5 font-mono">{c.monomer_pct !== null ? `${c.monomer_pct.toFixed(1)}%` : '—'}</td>
                     <td className="py-1.5"><QcPill status={c.overall_qc} size="xs" /></td>
                     <td className="py-1.5 text-[11px] font-mono text-slate-500">{c.qc_alarms.join(', ') || '—'}</td>

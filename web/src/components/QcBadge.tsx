@@ -12,6 +12,23 @@ export const SERIES_PALETTE = [
   '#65A30D',
 ];
 
+export function arrayExtent(
+  arr: readonly number[],
+  initMin = Infinity,
+  initMax = -Infinity,
+): [number, number] {
+  let lo = initMin;
+  let hi = initMax;
+  for (let i = 0; i < arr.length; i++) {
+    const v = arr[i];
+    if (!Number.isFinite(v)) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
+  return [lo, hi];
+}
+
 export function fmtSci(v: number | null | undefined, sig = 3): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   if (v === 0) return '0';

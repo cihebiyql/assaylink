@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.2.0] - 2026-12-26
+
+### Added
+- **SPR / BLI Mechanistic Model Auto-Selection (`kinetics.py`)**:
+  - Clean-room **Mass-Transport-Limited (MTL)** global solver using an exact closed-form Lambert-W / log-Newton implicit scheme parameterized by dimensionless Damköhler number ($\text{Da} = k_{\text{on}} R_{\max} / k_t$), invariant across SPR (RU) and BLI (nm) signal scales and immune to stiff ODE ringing.
+  - Clean-room **Two-State Conformational Change** global solver via exact $2\times 2$ matrix exponential with delta-method $K_D^{\text{app}}$ 95% CI propagation.
+  - Automatic Gaussian NLLS **AICc / BIC** model comparison with parsimony gating ($\Delta\text{AICc} \ge 10$, $\ge 5\%$ RMSD reduction, strict interior optimum), model-coherent flat-dissociation censoring, and active-model local $R_{\max}$ diagnostics.
+  - Bundled `sample_spr_mtl_transport.csv` validation dataset.
+- **Dual-Domain nanoDSF ($T_{m1}, T_{m2}$) + $T_{\text{agg}}$ (`thermal.py`)**:
+  - Single- vs dual-domain (Fab + Fc) two-state Boltzmann fitting with AICc auto-selection and constrained $T_{m2}$ delta-method CIs.
+  - Optional backreflection/turbidity scattering **$T_{\text{agg}}$** onset extraction using robust Theil-Sen baseline slopes and colloidal stability margin ($T_{\text{agg}} - T_{m1}$) QC alarms.
+  - Wide-table multi-sample fluorescence + scattering CSV/XLSX & ASM JSON parsing, plus bundled `sample_nanodsf_mab_dual_tm_tagg.csv`.
+- **4PL Statistical Enhancements (`dose_response.py`)**:
+  - Replicate **Lack-of-Fit vs Pure-Error $F$-test** (`LACK_OF_FIT_4PL`) using unrounded replicate values in log10 concentration space (sub-pM safe).
+  - High-concentration non-monotonic **`HOOK_EFFECT_SUSPECTED`** prozone detector with validated hook-trimmed $\text{EC}_{50}/\text{IC}_{50}$ refitting and bundled `sample_elisa_hook_effect.csv`.
+- **SEC-HPLC / SEC-MALS EMG Deconvolution & USP Chromatography QC (`sec.py`)**:
+  - Clean-room overflow-free (`scipy.special.erfcx`) Exponentially Modified Gaussian (EMG) & Gaussian multi-peak deconvolution with $-d^2y/dx^2$ & residual unresolved HMW shoulder discovery (AICc parsimony gated).
+  - Dual baseline estimators (`asls` grid-density-invariant & `linear`), full USP `<621>` metrics (Tailing Factor $T_f$, Theoretical Plates $N$, adjacent-peak Resolution $R_s$), and dual-panel SEC SVG + Web UI with residual strip.
+  - Bundled `sample_sec_emg_shoulder.csv` validation dataset.
+- **Single-File Offline Biophysical Dossier (`compiler/dossier.py`)**:
+  - One-click air-gap-safe HTML5 report embedding publication-grade pure-vector SVGs across all loaded assays, unified QC audit ledger, methods text, and machine-readable JSON audit summary (`assaylink.biophysical_dossier.v1`) via CLI (`dossier-export`), HTTP (`/api/dossier/build`), Web UI, and 9th MCP tool (`export_biophysical_dossier`).
+- **Cross-Suite Interoperability & Workbench Upgrades**:
+  - Full collision-free multi-plate `seqclone_plate_map_v2` ingestion (`Plate:Well` disambiguation), FigMOL drop-in **`assay_link.json`** sidecar export, backend refit APIs (`/api/spr/refit`, `/api/thermal/refit`, `/api/dose-response/refit`), demo-clearing tab synchronization, and stack-safe Web UI charting.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

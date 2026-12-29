@@ -29,10 +29,46 @@ from assaylink.security import (
 MAX_XLSX_ROWS = 200_000
 MAX_XLSX_COLS = 512
 
+_CONC_UNIT_TOKEN = r"(?:pM|nM|uM|µM|μM|mM|PM|NM|UM|MM|M)"
 _CONC_HEADER_RE = re.compile(
-    r"(?P<val>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?P<unit>pM|nM|uM|µM|μM|mM|M)\b",
+    r"(?<![A-Za-z0-9.,+-])(?P<val>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(?P<unit>"
+    + _CONC_UNIT_TOKEN
+    + r")(?![A-Za-z0-9])"
+)
+_MALFORMED_CONC_HEADER_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(?:"
+    r"\d[\d,]*,\d+(?:[.,]\d+)?"
+    r"|,\d+"
+    r"|\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d+)?"
+    r"|\d+(?:\.\d+){2,}(?:,\d+)?"
+    r"|\d*\.\.\d+"
+    r")(?:[eE][+-]?\d+)?\s*"
+    + _CONC_UNIT_TOKEN
+    + r"(?![A-Za-z0-9])"
+)
+_CONC_COL_2CHAR_UNIT_RE = re.compile(r"(?<![A-Za-z0-9])(?P<unit>pM|nM|uM|µM|μM|mM)(?![A-Za-z0-9])", re.IGNORECASE)
+_CONC_COL_1CHAR_UNIT_RE = re.compile(r"(?:\(\s*M\s*\)|\[\s*M\s*\]|(?:[_\s/\-])M\s*$|^M$)", re.IGNORECASE)
+
+_LOCALE_GROUPED_NUMBER_RE = re.compile(
+    r"^[+-]?(?:"
+    r"\d[\d,\s\u00a0]*[,\s\u00a0]\d+(?:[.,]\d+)?"
+    r"|,\d+"
+    r"|\d+(?:\.\d+){2,}(?:,\d+)?"
+    r"|\d*\.\.\d+"
+    r")(?:[eE][+-]?\d+)?$"
+)
+_CENSORED_PREFIX_RE = re.compile(r"^(?P<op>>=|<=|≥|≤|>|<)\s*(?P<rest>.+?)$")
+_CENSORED_RIGHT_KW_RE = re.compile(
+    r"^(?P<kw>OVER(?:FLOW)?|OVRFLW|SAT(?:URATED)?|ULOQ|ALQ|ABOVE[_\s-]*ULOQ)"
+    r"(?:[\s:=()<>≥]+(?P<val>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\)?)?$",
     re.IGNORECASE,
 )
+_CENSORED_LEFT_KW_RE = re.compile(
+    r"^(?P<kw>UNDER(?:FLOW)?|LOD|LLOQ|BLQ|BDL|BELOW[_\s-]*(?:LOD|LLOQ))"
+    r"(?:[\s:=()<>≤]+(?P<val>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\)?)?$",
+    re.IGNORECASE,
+)
+_CENSORED_BOUND_KW = {"over", "overflow", "ovrflw", "sat", "saturated", "uloq", "alq", "under", "underflow", "lod", "lloq", "blq", "bdl"}
 
 _UNIT_TO_NM: dict[str, float] = {
     "pm": 1e-3,
@@ -43,6 +79,21 @@ _UNIT_TO_NM: dict[str, float] = {
     "mm": 1e6,
     "m": 1e9,
 }
+
+_CANONICAL_CONC_UNIT: dict[str, str] = {
+    "pm": "pM",
+    "nm": "nM",
+    "um": "uM",
+    "µm": "uM",
+    "μm": "uM",
+    "mm": "mM",
+    "m": "M",
+}
+
+
+def _conc_group_key(c_nm: float) -> float:
+    """Group floating-point-equivalent concentrations to 12 significant digits without zeroing sub-fM values."""
+    return 0.0 if c_nm == 0.0 else float(f"{float(c_nm):.12g}")
 
 
 def convert_conc_to_nm(value: float, unit: str = "nM") -> float:
@@ -56,11 +107,153 @@ def convert_conc_to_nm(value: float, unit: str = "nM") -> float:
     return float(value) * factor
 
 
+def _infer_conc_unit(col_name: str) -> str:
+    """Infer molar concentration unit from a column name with longest-match priority (pM/nM/uM/µM/μM/mM/M)."""
+    text = (col_name or "").strip()
+    if not text:
+        return "nM"
+    two_char = [_CANONICAL_CONC_UNIT[m.group("unit").lower()] for m in _CONC_COL_2CHAR_UNIT_RE.finditer(text)]
+    if two_char:
+        distinct = list(dict.fromkeys(two_char))
+        if len(distinct) > 1:
+            raise ValueError(f"Ambiguous concentration column `{col_name}` specifies multiple molar units: {distinct}.")
+        return distinct[0]
+    if _CONC_COL_1CHAR_UNIT_RE.search(text):
+        return "M"
+    return "nM"
+
+
 def _parse_conc_from_header(header: str) -> float | None:
-    m = _CONC_HEADER_RE.search(header.strip())
-    if not m:
+    """Parse a single anchored concentration token from a wide-table column header.
+
+    - Supports leading-dot decimals (e.g. `.5 nM` -> 0.5 nM).
+    - Rejects decimal-comma / thousands-space grouped headers (e.g. `33,3 nM`, `1 000 nM`, `1,000 nM`).
+    - Case-sensitive units exclude lowercase nanometer wavelengths (`F350nm`, `Ratio_350nm/330nm`).
+    - Raises ValueError if multiple candidate concentrations appear in one header.
+    """
+    text = header.strip()
+    if not text:
         return None
-    return convert_conc_to_nm(float(m.group("val")), m.group("unit"))
+    bad_m = _MALFORMED_CONC_HEADER_RE.search(text)
+    if bad_m is not None:
+        raise ValueError(
+            f"Malformed concentration header `{header}` (matched `{bad_m.group(0)}`): "
+            "comma decimal, thousands/space grouping, or repeated decimal points are rejected."
+        )
+    matches = list(_CONC_HEADER_RE.finditer(text))
+    if not matches:
+        return None
+    if len(matches) > 1:
+        found = [m.group(0) for m in matches]
+        raise ValueError(
+            f"Ambiguous concentration header `{header}` contains multiple candidate concentrations: {found}."
+        )
+    m = matches[0]
+    val = float(m.group("val"))
+    if val < 0.0:
+        raise ValueError(f"Negative concentration `{m.group(0)}` in header `{header}`.")
+    return convert_conc_to_nm(val, m.group("unit"))
+
+
+def _parse_censored_token(text: str, *, field_name: str, row_index: int) -> dict[str, Any] | None:
+    """Recognize right/left-censored instrument observations (`>`, `<`, `≥`, `≤`, OVER/SAT/UNDER/LOD/LLOQ, `< LLOQ (0.05)`)."""
+    m_pref = _CENSORED_PREFIX_RE.match(text)
+    if m_pref is not None:
+        op = m_pref.group("op")
+        rest = m_pref.group("rest").strip()
+        direction = "right" if op in (">", ">=", "≥") else "left"
+        if rest.lower() in _CENSORED_BOUND_KW:
+            return {"direction": direction, "operator": op, "bound": None, "raw": text}
+        # Compound forms like `< LLOQ (0.05)`, `> ULOQ (4.0)`, `<= LOD 0.01`, `>= SAT (4.0)`
+        m_kw = _CENSORED_RIGHT_KW_RE.match(rest) if direction == "right" else _CENSORED_LEFT_KW_RE.match(rest)
+        if m_kw is None:
+            m_kw = _CENSORED_LEFT_KW_RE.match(rest) if direction == "right" else _CENSORED_RIGHT_KW_RE.match(rest)
+        if m_kw is not None:
+            raw_v_kw = m_kw.group("val")
+            bval_kw: float | None = float(raw_v_kw) if raw_v_kw is not None else None
+            if bval_kw is not None and not math.isfinite(bval_kw):
+                bval_kw = None
+            return {"direction": direction, "operator": f"{op}{m_kw.group('kw').upper()}", "bound": bval_kw, "raw": text}
+        if _LOCALE_GROUPED_NUMBER_RE.match(rest):
+            raise ValueError(
+                f"Malformed locale/grouped numeric value {text!r} in column `{field_name}` (row {row_index}): "
+                "comma decimal or thousands/space grouping is rejected."
+            )
+        try:
+            bval = float(rest)
+            if math.isfinite(bval):
+                return {"direction": direction, "operator": op, "bound": bval, "raw": text}
+        except ValueError:
+            return None
+        return None
+
+    m_right = _CENSORED_RIGHT_KW_RE.match(text)
+    if m_right is not None:
+        raw_v = m_right.group("val")
+        bval_r: float | None = float(raw_v) if raw_v is not None else None
+        if bval_r is not None and not math.isfinite(bval_r):
+            bval_r = None
+        return {"direction": "right", "operator": m_right.group("kw").upper(), "bound": bval_r, "raw": text}
+
+    m_left = _CENSORED_LEFT_KW_RE.match(text)
+    if m_left is not None:
+        raw_v = m_left.group("val")
+        bval_l: float | None = float(raw_v) if raw_v is not None else None
+        if bval_l is not None and not math.isfinite(bval_l):
+            bval_l = None
+        return {"direction": "left", "operator": m_left.group("kw").upper(), "bound": bval_l, "raw": text}
+
+    return None
+
+
+def _parse_cell_value(
+    val: Any,
+    *,
+    field_name: str,
+    row_index: int,
+) -> tuple[str, float | None, dict[str, Any] | None, str | None]:
+    """Classify a tabular cell into `('value', float, None, None)`, `('censored', None, info, reason)`, or `('dropped', None, None, reason)`.
+
+    Explicitly raises `ValueError` on locale comma/thousands/space-grouped numbers (`1,234`, `33,3`, `1 000`)
+    so malformed numeric formatting is never silently dropped.
+    """
+    if val is None:
+        return ("dropped", None, None, "missing_or_na")
+    if isinstance(val, bool):
+        return ("dropped", None, None, "non_numeric")
+    if isinstance(val, (int, float)):
+        f = float(val)
+        if math.isfinite(f):
+            return ("value", f, None, None)
+        return ("dropped", None, None, "non_finite")
+
+    s = str(val).strip()
+    if not s or s.lower() in ("na", "n/a", "null", "none", "-", "—"):
+        return ("dropped", None, None, "missing_or_na")
+    if s.lower() in ("nan", "inf", "-inf", "+inf", "infinity", "-infinity"):
+        return ("dropped", None, None, "non_finite")
+
+    cens = _parse_censored_token(s, field_name=field_name, row_index=row_index)
+    if cens is not None:
+        return ("censored", None, cens, f"censored_{cens['direction']}")
+
+    if _LOCALE_GROUPED_NUMBER_RE.match(s):
+        raise ValueError(
+            f"Malformed locale/grouped numeric value {val!r} in column `{field_name}` (row {row_index}): "
+            "comma decimal or thousands/space grouping is rejected; use standard decimal point notation."
+        )
+
+    try:
+        f = float(s)
+        if math.isfinite(f):
+            return ("value", f, None, None)
+        return ("dropped", None, None, "non_finite")
+    except ValueError:
+        return ("dropped", None, None, "non_numeric")
+
+
+def _record_drop(dropped_reasons: dict[str, int], reason: str) -> None:
+    dropped_reasons[reason] = dropped_reasons.get(reason, 0) + 1
 
 
 def _safe_float(val: Any) -> float | None:
@@ -180,20 +373,37 @@ def read_tabular_records(
             if ws is None:
                 raise ValueError("XLSX workbook contains no active worksheet.")
             rows_iter = ws.iter_rows(values_only=True, max_row=MAX_XLSX_ROWS, max_col=MAX_XLSX_COLS)
-            headers: list[str] = []
-            records: list[dict[str, Any]] = []
+            raw_header_cells: list[str] | None = None
+            raw_data_rows: list[tuple[Any, ...]] = []
+            max_active_col = 0
             for row in rows_iter:
-                if not headers:
+                if raw_header_cells is None:
                     cand = [str(c).strip() if c is not None else "" for c in row]
                     if any(cand):
-                        headers = [h if h else f"col_{i}" for i, h in enumerate(cand)]
+                        last_hdr = max(i for i, h in enumerate(cand) if h)
+                        raw_header_cells = cand[: last_hdr + 1]
+                        max_active_col = max(max_active_col, last_hdr + 1)
                     continue
-                if not any(c is not None and str(c).strip() != "" for c in row):
+                last_data_idx = -1
+                for i in range(len(row) - 1, -1, -1):
+                    cell_v = row[i]
+                    if cell_v is not None and str(cell_v).strip() != "":
+                        last_data_idx = i
+                        break
+                if last_data_idx < 0:
                     continue
-                rec = {headers[i]: row[i] if i < len(row) else None for i in range(len(headers))}
-                records.append(rec)
-            if not headers or not records:
+                max_active_col = max(max_active_col, last_data_idx + 1)
+                raw_data_rows.append(row[: last_data_idx + 1])
+            if raw_header_cells is None or not raw_data_rows or max_active_col == 0:
                 raise ValueError("XLSX worksheet contains no tabular data.")
+            headers = [
+                (raw_header_cells[i] if i < len(raw_header_cells) and raw_header_cells[i] else f"col_{i}")
+                for i in range(max_active_col)
+            ]
+            records = [
+                {headers[i]: (r[i] if i < len(r) else None) for i in range(max_active_col)}
+                for r in raw_data_rows
+            ]
             return headers, records, "xlsx"
         finally:
             wb.close()
@@ -227,12 +437,19 @@ def read_tabular_records(
     return headers, records, fmt
 
 
-def _find_col(headers: list[str], candidates: tuple[str, ...]) -> str | None:
-    low_map = {h.lower().strip(): h for h in headers}
+def _find_col(
+    headers: list[str],
+    candidates: tuple[str, ...],
+    *,
+    exclude: set[str] | tuple[str, ...] = (),
+) -> str | None:
+    excl = set(exclude)
+    avail = [h for h in headers if h not in excl]
+    low_map = {h.lower().strip(): h for h in avail}
     for cand in candidates:
         if cand.lower() in low_map:
             return low_map[cand.lower()]
-    for h in headers:
+    for h in avail:
         hl = h.lower().strip()
         for cand in candidates:
             if cand.lower() in hl:
@@ -316,11 +533,37 @@ def parse_spr_dataset(
     if not time_col:
         raise ValueError(f"SPR/BLI dataset missing time column. Found columns: {headers}")
 
-    conc_col = _find_col(headers, ("concentration_nm", "conc_nm", "concentration", "conc_m", "conc_um", "analyte_conc_nm"))
-    resp_col = _find_col(headers, ("response_ru", "response_nm", "response", "ru", "signal", "shift_nm"))
-    phase_col = _find_col(headers, ("phase", "step", "segment"))
-    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "analyte", "ligand"))
-    well_col = _find_col(headers, ("well", "well_id", "position"))
+    conc_col = _find_col(
+        headers,
+        (
+            "concentration_nm",
+            "conc_nm",
+            "concentration_um",
+            "conc_um",
+            "concentration_mm",
+            "conc_mm",
+            "concentration_pm",
+            "conc_pm",
+            "concentration_m",
+            "conc_m",
+            "concentration",
+            "analyte_conc_nm",
+            "analyte_conc",
+            "conc",
+        ),
+        exclude={time_col},
+    )
+    used_spr: set[str] = {c for c in (time_col, conc_col) if c is not None}
+    resp_col = _find_col(headers, ("response_ru", "response_nm", "response", "ru", "signal", "shift_nm"), exclude=used_spr)
+    if resp_col:
+        used_spr.add(resp_col)
+    phase_col = _find_col(headers, ("phase", "step", "segment"), exclude=used_spr)
+    if phase_col:
+        used_spr.add(phase_col)
+    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "analyte", "ligand"), exclude=used_spr)
+    if sample_col:
+        used_spr.add(sample_col)
+    well_col = _find_col(headers, ("well", "well_id", "position"), exclude=used_spr)
 
     inferred_unit = response_unit
     if resp_col and ("_nm" in resp_col.lower() or "(nm)" in resp_col.lower() or "shift" in resp_col.lower()):
@@ -331,6 +574,10 @@ def parse_spr_dataset(
     assoc_times_from_phase: list[float] = []
     seen_sample_ids: list[str] = []
     well_id: str | None = None
+    n_rows_read = 0
+    n_rows_dropped = 0
+    dropped_reasons: dict[str, int] = {}
+    censored_observations: list[dict[str, Any]] = []
 
     if conc_col and resp_col:
         # Check for multiple distinct sample IDs BEFORE merging rows
@@ -354,24 +601,67 @@ def parse_spr_dataset(
             elif distinct_ids:
                 seen_sample_ids = distinct_ids
 
-        conc_unit = "nM"
-        c_low = conc_col.lower()
-        if "_um" in c_low or "(um)" in c_low or "µm" in c_low:
-            conc_unit = "uM"
-        elif "_pm" in c_low or "(pm)" in c_low:
-            conc_unit = "pM"
-        elif "_m" in c_low and "_nm" not in c_low and "_um" not in c_low and "_mm" not in c_low and "_pm" not in c_low:
-            conc_unit = "M"
+        conc_unit = _infer_conc_unit(conc_col)
+        n_rows_read = len(records)
 
-        for rec in records:
-            t_val = _safe_float(rec.get(time_col))
-            c_val = _safe_float(rec.get(conc_col))
-            r_val = _safe_float(rec.get(resp_col))
-            if t_val is None or c_val is None or r_val is None:
+        for row_idx, rec in enumerate(records, start=1):
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            row_sid = (
+                str(rec.get(sample_col)).strip()
+                if (sample_col and str(rec.get(sample_col) or "").strip())
+                else (seen_sample_ids[0] if seen_sample_ids else (sample_id_filter or "SPR_Sample"))
+            )
+            t_kind, t_val, t_cens, t_reason = _parse_cell_value(rec.get(time_col), field_name=time_col, row_index=row_idx)
+            c_kind, c_val, c_cens, c_reason = _parse_cell_value(rec.get(conc_col), field_name=conc_col, row_index=row_idx)
+            r_kind, r_val, r_cens, r_reason = _parse_cell_value(rec.get(resp_col), field_name=resp_col, row_index=row_idx)
+
+            if t_kind != "value" or c_kind != "value" or r_kind != "value":
+                n_rows_dropped += 1
+                if r_kind == "censored" and r_cens is not None:
+                    _record_drop(dropped_reasons, r_reason or "censored")
+                    censored_observations.append(
+                        {
+                            "row_index": row_idx,
+                            "sample_id": row_sid,
+                            "well": row_well,
+                            "column": resp_col,
+                            "x": t_val,
+                            "concentration_nm": round(convert_conc_to_nm(c_val, conc_unit), 9) if c_val is not None else None,
+                            **r_cens,
+                        }
+                    )
+                elif c_kind == "censored" and c_cens is not None:
+                    _record_drop(dropped_reasons, c_reason or "censored")
+                    censored_observations.append(
+                        {
+                            "row_index": row_idx,
+                            "sample_id": row_sid,
+                            "well": row_well,
+                            "column": conc_col,
+                            "x": t_val,
+                            **c_cens,
+                        }
+                    )
+                elif t_kind == "censored" and t_cens is not None:
+                    _record_drop(dropped_reasons, t_reason or "censored")
+                    censored_observations.append(
+                        {
+                            "row_index": row_idx,
+                            "sample_id": row_sid,
+                            "well": row_well,
+                            "column": time_col,
+                            "x": None,
+                            **t_cens,
+                        }
+                    )
+                else:
+                    _record_drop(dropped_reasons, t_reason or c_reason or r_reason or "non_numeric")
                 continue
-            if well_col and rec.get(well_col) and well_id is None:
-                well_id = str(rec[well_col]).strip().upper()
-            c_nm = round(convert_conc_to_nm(c_val, conc_unit), 9)
+
+            assert t_val is not None and c_val is not None and r_val is not None
+            if row_well and well_id is None:
+                well_id = row_well
+            c_nm = _conc_group_key(convert_conc_to_nm(c_val, conc_unit))
             if c_nm not in curves_map:
                 curves_map[c_nm] = ([], [])
             curves_map[c_nm][0].append(t_val)
@@ -389,18 +679,29 @@ def parse_spr_dataset(
                 continue
             parsed_c = _parse_conc_from_header(h)
             if parsed_c is not None:
-                wide_cols.append((h, round(parsed_c, 9)))
+                wide_cols.append((h, _conc_group_key(parsed_c)))
         if not wide_cols:
             raise ValueError(
                 "Could not detect SPR/BLI concentration columns. Provide long-format "
                 "`time_s,concentration_nm,response_ru` or wide headers with units (e.g. `100 nM`, `33.3 nM`)."
             )
-        for rec in records:
-            t_val = _safe_float(rec.get(time_col))
-            if t_val is None:
+        n_rows_read = len(records)
+        wide_sid = sample_id_filter or "SPR_Sample"
+        for row_idx, rec in enumerate(records, start=1):
+            t_kind, t_val, t_cens, t_reason = _parse_cell_value(rec.get(time_col), field_name=time_col, row_index=row_idx)
+            if t_kind != "value" or t_val is None:
+                n_rows_dropped += 1
+                if t_kind == "censored" and t_cens is not None:
+                    _record_drop(dropped_reasons, t_reason or "censored")
+                    censored_observations.append(
+                        {"row_index": row_idx, "sample_id": wide_sid, "well": None, "column": time_col, "x": None, **t_cens}
+                    )
+                else:
+                    _record_drop(dropped_reasons, t_reason or "non_numeric")
                 continue
-            if well_col and rec.get(well_col) and well_id is None:
-                well_id = str(rec[well_col]).strip().upper()
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            if row_well and well_id is None:
+                well_id = row_well
             if phase_col:
                 ph = str(rec.get(phase_col) or "").strip().lower()
                 if ph.startswith("diss"):
@@ -408,8 +709,24 @@ def parse_spr_dataset(
                 elif ph.startswith("assoc"):
                     assoc_times_from_phase.append(t_val)
             for col_name, c_nm in wide_cols:
-                r_val = _safe_float(rec.get(col_name))
-                if r_val is None:
+                r_kind, r_val, r_cens, r_reason = _parse_cell_value(rec.get(col_name), field_name=col_name, row_index=row_idx)
+                if r_kind != "value" or r_val is None:
+                    n_rows_dropped += 1
+                    if r_kind == "censored" and r_cens is not None:
+                        _record_drop(dropped_reasons, r_reason or "censored")
+                        censored_observations.append(
+                            {
+                                "row_index": row_idx,
+                                "sample_id": wide_sid,
+                                "well": row_well,
+                                "column": col_name,
+                                "x": t_val,
+                                "concentration_nm": c_nm,
+                                **r_cens,
+                            }
+                        )
+                    else:
+                        _record_drop(dropped_reasons, r_reason or "non_numeric")
                     continue
                 if c_nm not in curves_map:
                     curves_map[c_nm] = ([], [])
@@ -468,6 +785,10 @@ def parse_spr_dataset(
         "response_unit": inferred_unit,
         "association_start_s": _strict_finite_float(t_assoc, "association_start_s"),
         "dissociation_start_s": _strict_finite_float(t_diss, "dissociation_start_s"),
+        "n_rows_read": n_rows_read,
+        "n_rows_dropped": n_rows_dropped,
+        "dropped_reasons": dropped_reasons,
+        "censored_observations": censored_observations,
         "curves": curves,
     }
 
@@ -513,6 +834,10 @@ def _parse_spr_json(
             "response_unit": str(obj.get("response_unit") or response_unit),
             "association_start_s": t_assoc,
             "dissociation_start_s": t_diss,
+            "n_rows_read": sum(len(c["time_s"]) for c in curves_json),
+            "n_rows_dropped": 0,
+            "dropped_reasons": {},
+            "censored_observations": [],
             "curves": curves_json,
         }
 
@@ -591,6 +916,10 @@ def _parse_spr_json(
         "response_unit": response_unit,
         "association_start_s": float(t_assoc_val),
         "dissociation_start_s": float(t_diss_val),
+        "n_rows_read": sum(len(c["time_s"]) for c in curves),
+        "n_rows_dropped": 0,
+        "dropped_reasons": {},
+        "censored_observations": [],
         "curves": curves,
     }
 
@@ -603,7 +932,7 @@ def parse_thermal_dataset(
     filename: str | None = None,
     base_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Parse nanoDSF / DSF melt data (F350/F330 or ratio vs temperature_c) from CSV/TSV/XLSX/ASM JSON."""
+    """Parse nanoDSF / DSF melt data (F350/F330 or ratio + optional scattering vs temp_c) from CSV/TSV/XLSX/ASM JSON."""
     if filename:
         check_legal_instrument_extension(filename)
 
@@ -615,23 +944,57 @@ def parse_thermal_dataset(
                 if not isinstance(s, dict):
                     raise ValueError(f"Thermal JSON sample #{idx} must be an object.")
                 sid = str(s.get("sample_id") or f"Sample_{idx}")
-                ts, ys = validate_xy_arrays(
-                    s.get("temperature_c"),
-                    s.get("ratio"),
-                    label=f"thermal[{sid}]",
-                    min_points=10,
-                    allow_duplicate_x=False,
-                    sort_by_x=True,
-                )
-                validated_samples.append(
-                    {
-                        "sample_id": sid,
-                        "well": str(s["well"]).strip().upper() if s.get("well") else None,
-                        "temperature_c": ts,
-                        "ratio": ys,
-                    }
-                )
-            return {"source_format": "json", "samples": validated_samples}
+                f350_out: list[float] | None = None
+                f330_out: list[float] | None = None
+                if s.get("ratio") is not None:
+                    ts, ys = validate_xy_arrays(
+                        s.get("temperature_c"),
+                        s.get("ratio"),
+                        label=f"thermal[{sid}]",
+                        min_points=10,
+                        allow_duplicate_x=False,
+                        sort_by_x=True,
+                    )
+                    if s.get("f350") is not None and s.get("f330") is not None:
+                        _, f350_out = validate_xy_arrays(s.get("temperature_c"), s.get("f350"), label=f"thermal[{sid}].f350", min_points=10)
+                        _, f330_out = validate_xy_arrays(s.get("temperature_c"), s.get("f330"), label=f"thermal[{sid}].f330", min_points=10)
+                elif s.get("f350") is not None and s.get("f330") is not None:
+                    ts, f350_out = validate_xy_arrays(s.get("temperature_c"), s.get("f350"), label=f"thermal[{sid}].f350", min_points=10)
+                    _, f330_out = validate_xy_arrays(s.get("temperature_c"), s.get("f330"), label=f"thermal[{sid}].f330", min_points=10)
+                    if any(v <= 0.0 for v in f330_out) or any(v < 0.0 for v in f350_out):
+                        raise ValueError(f"Thermal sample `{sid}` contains non-positive F330 or negative F350 intensity.")
+                    ys = [a / b for a, b in zip(f350_out, f330_out, strict=True)]
+                else:
+                    raise ValueError(f"Thermal JSON sample `{sid}` requires either `ratio` or both `f350` and `f330`.")
+
+                entry_js: dict[str, Any] = {
+                    "sample_id": sid,
+                    "well": str(s["well"]).strip().upper() if s.get("well") else None,
+                    "temperature_c": ts,
+                    "ratio": ys,
+                }
+                if f350_out is not None and f330_out is not None:
+                    entry_js["f350"] = f350_out
+                    entry_js["f330"] = f330_out
+                if s.get("scattering") is not None:
+                    _, sc = validate_xy_arrays(
+                        s.get("temperature_c"),
+                        s.get("scattering"),
+                        label=f"thermal[{sid}].scattering",
+                        min_points=10,
+                        allow_duplicate_x=False,
+                        sort_by_x=True,
+                    )
+                    entry_js["scattering"] = sc
+                validated_samples.append(entry_js)
+            return {
+                "source_format": "json",
+                "n_rows_read": sum(len(s["temperature_c"]) for s in validated_samples),
+                "n_rows_dropped": 0,
+                "dropped_reasons": {},
+                "censored_observations": [],
+                "samples": validated_samples,
+            }
         cubes = _extract_asm_datacubes(json_obj)
         if cubes:
             samples = []
@@ -645,11 +1008,22 @@ def parse_thermal_dataset(
                     if any(v <= 0.0 for v in f330) or any(v < 0.0 for v in f350):
                         raise ValueError(f"Thermal sample `{label}` contains non-positive F330 or negative F350 intensity.")
                     ratio = [a / b for a, b in zip(f350, f330, strict=True)]
-                    samples.append({"sample_id": label, "well": None, "temperature_c": t350, "f350": f350, "f330": f330, "ratio": ratio})
+                    item: dict[str, Any] = {"sample_id": label, "well": None, "temperature_c": t350, "f350": f350, "f330": f330, "ratio": ratio}
+                    if len(meas) >= 3:
+                        _, sc = validate_xy_arrays(dims[0], meas[2], label=f"{label}.scattering", min_points=10)
+                        item["scattering"] = sc
+                    samples.append(item)
                 else:
                     ts, ratio = validate_xy_arrays(dims[0], meas[0], label=label, min_points=10)
                     samples.append({"sample_id": label, "well": None, "temperature_c": ts, "ratio": ratio})
-            return {"source_format": "asm_json", "samples": samples}
+            return {
+                "source_format": "asm_json",
+                "n_rows_read": sum(len(s["temperature_c"]) for s in samples),
+                "n_rows_dropped": 0,
+                "dropped_reasons": {},
+                "censored_observations": [],
+                "samples": samples,
+            }
         raise ValueError("Unsupported thermal JSON format.")
 
     headers, records, fmt = read_tabular_records(
@@ -659,97 +1033,214 @@ def parse_thermal_dataset(
     if not temp_col:
         raise ValueError(f"nanoDSF/DSF dataset missing temperature column. Found: {headers}")
 
-    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "capillary", "sample"))
-    well_col = _find_col(headers, ("well", "well_id", "position"))
-    f350_col = _find_col(headers, ("f350", "fl350", "emission_350", "350nm"))
-    f330_col = _find_col(headers, ("f330", "fl330", "emission_330", "330nm"))
-    ratio_col = _find_col(headers, ("ratio_350_330", "ratio", "f350_f330", "fluorescence", "rfu", "signal"))
-    scat_col = _find_col(headers, ("scattering", "turbidity", "backreflection"))
+    used_th: set[str] = {temp_col}
+    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "capillary", "sample"), exclude=used_th)
+    if sample_col:
+        used_th.add(sample_col)
+    well_col = _find_col(headers, ("well", "well_id", "position"), exclude=used_th)
+    data_cols = [h for h in headers if h not in (temp_col, sample_col, well_col)]
+
+    f350_matches = [h for h in data_cols if any(tok in h.lower() for tok in ("f350", "fl350", "emission_350", "350nm", "_350"))]
+    f330_matches = [h for h in data_cols if any(tok in h.lower() for tok in ("f330", "fl330", "emission_330", "330nm", "_330"))]
+    ratio_matches = [h for h in data_cols if any(tok in h.lower() for tok in ("ratio_350_330", "f350_f330", "ratio", "fluorescence", "rfu", "signal"))]
+    scat_matches = [h for h in data_cols if any(tok in h.lower() for tok in ("scattering", "turbidity", "backreflection"))]
+
+    # Use long-format branch ONLY when a single fluorescence/ratio channel exists (or sample_col is present);
+    # multi-sample wide tables (`mAb1_f350, mAb1_f330, mAb2_f350, mAb2_f330` or `mAb1_ratio, mAb2_ratio`) route to wide!
+    use_long_dual = len(f350_matches) == 1 and len(f330_matches) == 1
+    use_long_ratio = (not use_long_dual) and len(f350_matches) == 0 and len(ratio_matches) == 1 and (len(data_cols) - len(scat_matches) == 1)
+    scat_col = scat_matches[0] if len(scat_matches) == 1 else None
 
     grouped: dict[str, dict[str, Any]] = {}
+    n_rows_read = len(records)
+    n_rows_dropped = 0
+    dropped_reasons: dict[str, int] = {}
+    censored_observations: list[dict[str, Any]] = []
+    censored_by_sample: dict[str, list[dict[str, Any]]] = {}
 
-    if f350_col and f330_col:
-        for rec in records:
-            t_val = _safe_float(rec.get(temp_col))
-            v350 = _safe_float(rec.get(f350_col))
-            v330 = _safe_float(rec.get(f330_col))
-            if t_val is None or v350 is None or v330 is None:
+    if use_long_dual:
+        f350_col, f330_col = f350_matches[0], f330_matches[0]
+        for row_idx, rec in enumerate(records, start=1):
+            sid = str(rec.get(sample_col) or "Sample_1").strip() if sample_col else "Sample_1"
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            t_kind, t_val, t_cens, t_reason = _parse_cell_value(rec.get(temp_col), field_name=temp_col, row_index=row_idx)
+            k350, v350, c350, r350 = _parse_cell_value(rec.get(f350_col), field_name=f350_col, row_index=row_idx)
+            k330, v330, c330, r330 = _parse_cell_value(rec.get(f330_col), field_name=f330_col, row_index=row_idx)
+            if t_kind != "value" or k350 != "value" or k330 != "value":
+                n_rows_dropped += 1
+                if k350 == "censored" and c350 is not None:
+                    _record_drop(dropped_reasons, r350 or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": f350_col, "x": t_val, **c350}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                elif k330 == "censored" and c330 is not None:
+                    _record_drop(dropped_reasons, r330 or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": f330_col, "x": t_val, **c330}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                elif t_kind == "censored" and t_cens is not None:
+                    _record_drop(dropped_reasons, t_reason or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": temp_col, "x": None, **t_cens}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                else:
+                    _record_drop(dropped_reasons, t_reason or r350 or r330 or "non_numeric")
                 continue
+            assert t_val is not None and v350 is not None and v330 is not None
             if v330 <= 0.0 or v350 < 0.0:
                 raise ValueError(
                     f"Invalid fluorescence intensity at T={t_val}: F350={v350}, F330={v330} (require F330 > 0 and F350 >= 0)."
                 )
-            sid = str(rec.get(sample_col) or "Sample_1").strip() if sample_col else "Sample_1"
             g = grouped.setdefault(
                 sid, {"well": None, "temperature_c": [], "f350": [], "f330": [], "ratio": [], "scattering": []}
             )
-            if well_col and rec.get(well_col) and g["well"] is None:
-                g["well"] = str(rec[well_col]).strip().upper()
+            if row_well and g["well"] is None:
+                g["well"] = row_well
             g["temperature_c"].append(t_val)
             g["f350"].append(v350)
             g["f330"].append(v330)
             g["ratio"].append(v350 / v330)
             if scat_col:
-                sv = _safe_float(rec.get(scat_col))
-                if sv is not None:
-                    g["scattering"].append(sv)
-    elif ratio_col:
-        for rec in records:
-            t_val = _safe_float(rec.get(temp_col))
-            rv = _safe_float(rec.get(ratio_col))
-            if t_val is None or rv is None:
-                continue
+                sk, sv, _, _ = _parse_cell_value(rec.get(scat_col), field_name=scat_col, row_index=row_idx)
+                if sk != "value" or sv is None:
+                    raise ValueError(
+                        f"Thermal sample `{sid}` has missing or non-finite `{scat_col}` value at T={t_val}; fix or remove incomplete scattering column."
+                    )
+                g["scattering"].append(sv)
+    elif use_long_ratio:
+        ratio_col = ratio_matches[0]
+        for row_idx, rec in enumerate(records, start=1):
             sid = str(rec.get(sample_col) or "Sample_1").strip() if sample_col else "Sample_1"
-            g = grouped.setdefault(sid, {"well": None, "temperature_c": [], "ratio": []})
-            if well_col and rec.get(well_col) and g["well"] is None:
-                g["well"] = str(rec[well_col]).strip().upper()
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            t_kind, t_val, t_cens, t_reason = _parse_cell_value(rec.get(temp_col), field_name=temp_col, row_index=row_idx)
+            rk, rv, rc, rr = _parse_cell_value(rec.get(ratio_col), field_name=ratio_col, row_index=row_idx)
+            if t_kind != "value" or rk != "value":
+                n_rows_dropped += 1
+                if rk == "censored" and rc is not None:
+                    _record_drop(dropped_reasons, rr or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": ratio_col, "x": t_val, **rc}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                elif t_kind == "censored" and t_cens is not None:
+                    _record_drop(dropped_reasons, t_reason or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": temp_col, "x": None, **t_cens}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                else:
+                    _record_drop(dropped_reasons, t_reason or rr or "non_numeric")
+                continue
+            assert t_val is not None and rv is not None
+            g = grouped.setdefault(sid, {"well": None, "temperature_c": [], "ratio": [], "scattering": []})
+            if row_well and g["well"] is None:
+                g["well"] = row_well
             g["temperature_c"].append(t_val)
             g["ratio"].append(rv)
+            if scat_col:
+                sk, sv, _, _ = _parse_cell_value(rec.get(scat_col), field_name=scat_col, row_index=row_idx)
+                if sk != "value" or sv is None:
+                    raise ValueError(
+                        f"Thermal sample `{sid}` has missing or non-finite `{scat_col}` value at T={t_val}."
+                    )
+                g["scattering"].append(sv)
     else:
-        val_cols = [h for h in headers if h not in (temp_col, well_col)]
+        # Wide-format table: pair `*_f350`/`*_f330` and optional `*_scattering`, or bare ratio columns + optional `*_scattering`
+        scat_by_prefix: dict[str, str] = {}
+        for h in scat_matches:
+            pref = re.sub(r"([_-]?(?:scattering|turbidity|backreflection))$", "", h, flags=re.IGNORECASE).strip()
+            scat_by_prefix[pref.lower()] = h
+
+        non_scat_cols = [h for h in data_cols if h not in scat_matches]
         f350_pairs: dict[str, tuple[str, str]] = {}
-        for h in val_cols:
-            if h.lower().endswith(("_f350", "_350", " 350nm")):
+        for h in non_scat_cols:
+            if re.search(r"(_f350|_350|\s+350nm)$", h, flags=re.IGNORECASE):
                 prefix = re.sub(r"(_f350|_350|\s+350nm)$", "", h, flags=re.IGNORECASE)
                 mate = next(
                     (
                         c
-                        for c in val_cols
+                        for c in non_scat_cols
                         if c.lower() in (f"{prefix.lower()}_f330", f"{prefix.lower()}_330", f"{prefix.lower()} 330nm")
                     ),
                     None,
                 )
                 if mate:
                     f350_pairs[prefix] = (h, mate)
+
         if f350_pairs:
-            for rec in records:
-                t_val = _safe_float(rec.get(temp_col))
-                if t_val is None:
+            for row_idx, rec in enumerate(records, start=1):
+                t_kind, t_val, t_cens, t_reason = _parse_cell_value(rec.get(temp_col), field_name=temp_col, row_index=row_idx)
+                if t_kind != "value" or t_val is None:
+                    n_rows_dropped += 1
+                    _record_drop(dropped_reasons, t_reason or "non_numeric")
+                    if t_kind == "censored" and t_cens is not None:
+                        censored_observations.append(
+                            {"row_index": row_idx, "sample_id": "ALL", "well": None, "column": temp_col, "x": None, **t_cens}
+                        )
                     continue
-                for sid, (c350, c330) in f350_pairs.items():
-                    v350 = _safe_float(rec.get(c350))
-                    v330 = _safe_float(rec.get(c330))
-                    if v350 is None or v330 is None:
+                for sid, (c350_col, c330_col) in f350_pairs.items():
+                    k350, v350, c350, r350 = _parse_cell_value(rec.get(c350_col), field_name=c350_col, row_index=row_idx)
+                    k330, v330, c330, r330 = _parse_cell_value(rec.get(c330_col), field_name=c330_col, row_index=row_idx)
+                    if k350 != "value" or k330 != "value":
+                        n_rows_dropped += 1
+                        if k350 == "censored" and c350 is not None:
+                            _record_drop(dropped_reasons, r350 or "censored")
+                            ce = {"row_index": row_idx, "sample_id": sid, "well": None, "column": c350_col, "x": t_val, **c350}
+                            censored_observations.append(ce)
+                            censored_by_sample.setdefault(sid, []).append(ce)
+                        elif k330 == "censored" and c330 is not None:
+                            _record_drop(dropped_reasons, r330 or "censored")
+                            ce = {"row_index": row_idx, "sample_id": sid, "well": None, "column": c330_col, "x": t_val, **c330}
+                            censored_observations.append(ce)
+                            censored_by_sample.setdefault(sid, []).append(ce)
+                        else:
+                            _record_drop(dropped_reasons, r350 or r330 or "non_numeric")
                         continue
+                    assert v350 is not None and v330 is not None
                     if v330 <= 0.0 or v350 < 0.0:
                         raise ValueError(f"Invalid fluorescence intensity for `{sid}` at T={t_val}: F350={v350}, F330={v330}.")
-                    g = grouped.setdefault(sid, {"well": None, "temperature_c": [], "f350": [], "f330": [], "ratio": []})
+                    g = grouped.setdefault(sid, {"well": None, "temperature_c": [], "f350": [], "f330": [], "ratio": [], "scattering": []})
                     g["temperature_c"].append(t_val)
                     g["f350"].append(v350)
                     g["f330"].append(v330)
                     g["ratio"].append(v350 / v330)
+                    sc_h = scat_by_prefix.get(sid.lower())
+                    if sc_h:
+                        sk, sv, _, _ = _parse_cell_value(rec.get(sc_h), field_name=sc_h, row_index=row_idx)
+                        if sk != "value" or sv is None:
+                            raise ValueError(f"Missing or non-finite `{sc_h}` for `{sid}` at T={t_val}.")
+                        g["scattering"].append(sv)
         else:
-            for rec in records:
-                t_val = _safe_float(rec.get(temp_col))
-                if t_val is None:
+            for row_idx, rec in enumerate(records, start=1):
+                t_kind, t_val, t_cens, t_reason = _parse_cell_value(rec.get(temp_col), field_name=temp_col, row_index=row_idx)
+                if t_kind != "value" or t_val is None:
+                    n_rows_dropped += 1
+                    _record_drop(dropped_reasons, t_reason or "non_numeric")
+                    if t_kind == "censored" and t_cens is not None:
+                        censored_observations.append(
+                            {"row_index": row_idx, "sample_id": "ALL", "well": None, "column": temp_col, "x": None, **t_cens}
+                        )
                     continue
-                for sid in val_cols:
-                    rv = _safe_float(rec.get(sid))
-                    if rv is None:
+                for col in non_scat_cols:
+                    sid = re.sub(r"([_-]?(?:ratio|ratio_350_330))$", "", col, flags=re.IGNORECASE).strip() or col
+                    rk, rv, rc, rr = _parse_cell_value(rec.get(col), field_name=col, row_index=row_idx)
+                    if rk != "value" or rv is None:
+                        n_rows_dropped += 1
+                        if rk == "censored" and rc is not None:
+                            _record_drop(dropped_reasons, rr or "censored")
+                            ce = {"row_index": row_idx, "sample_id": sid, "well": None, "column": col, "x": t_val, **rc}
+                            censored_observations.append(ce)
+                            censored_by_sample.setdefault(sid, []).append(ce)
+                        else:
+                            _record_drop(dropped_reasons, rr or "non_numeric")
                         continue
-                    g = grouped.setdefault(sid, {"well": None, "temperature_c": [], "ratio": []})
+                    g = grouped.setdefault(sid, {"well": None, "temperature_c": [], "ratio": [], "scattering": []})
                     g["temperature_c"].append(t_val)
                     g["ratio"].append(rv)
+                    sc_h = scat_by_prefix.get(sid.lower())
+                    if sc_h:
+                        sk, sv, _, _ = _parse_cell_value(rec.get(sc_h), field_name=sc_h, row_index=row_idx)
+                        if sk != "value" or sv is None:
+                            raise ValueError(f"Missing or non-finite `{sc_h}` for `{sid}` at T={t_val}.")
+                        g["scattering"].append(sv)
 
     if not grouped:
         raise ValueError("No valid nanoDSF/DSF thermal melt curves extracted.")
@@ -770,15 +1261,25 @@ def parse_thermal_dataset(
             "well": g.get("well"),
             "temperature_c": ts,
             "ratio": rs,
+            "censored_observations": censored_by_sample.get(sid, []),
         }
         if "f350" in g and len(g["f350"]) == len(order):
             entry["f350"] = [float(g["f350"][int(i)]) for i in order]
             entry["f330"] = [float(g["f330"][int(i)]) for i in order]
-        if "scattering" in g and len(g["scattering"]) == len(order):
+        if "scattering" in g and len(g["scattering"]) > 0:
+            if len(g["scattering"]) != len(order):
+                raise ValueError(f"Thermal sample `{sid}` has incomplete scattering trace ({len(g['scattering'])} vs {len(order)}).")
             entry["scattering"] = [float(g["scattering"][int(i)]) for i in order]
         samples.append(entry)
 
-    return {"source_format": fmt, "samples": samples}
+    return {
+        "source_format": fmt,
+        "n_rows_read": n_rows_read,
+        "n_rows_dropped": n_rows_dropped,
+        "dropped_reasons": dropped_reasons,
+        "censored_observations": censored_observations,
+        "samples": samples,
+    }
 
 
 def parse_dose_response_dataset(
@@ -796,7 +1297,7 @@ def parse_dose_response_dataset(
     json_obj = _try_parse_json(text, raw_bytes, file_path, base_dir)
     if json_obj is not None:
         if "samples" in json_obj and isinstance(json_obj["samples"], list):
-            validated = []
+            validated: list[dict[str, Any]] = []
             for idx, s in enumerate(json_obj["samples"], start=1):
                 if not isinstance(s, dict):
                     raise ValueError(f"Dose-response JSON sample #{idx} must be an object.")
@@ -816,12 +1317,20 @@ def parse_dose_response_dataset(
                         "well": str(s["well"]).strip().upper() if s.get("well") else None,
                         "concentration_nm": cs,
                         "response": ys,
+                        "censored_observations": [],
                     }
                 )
-            return {"source_format": "json", "samples": validated}
+            return {
+                "source_format": "json",
+                "n_rows_read": sum(len(s["concentration_nm"]) for s in validated),
+                "n_rows_dropped": 0,
+                "dropped_reasons": {},
+                "censored_observations": [],
+                "samples": validated,
+            }
         cubes = _extract_asm_datacubes(json_obj)
         if cubes:
-            samples = []
+            samples: list[dict[str, Any]] = []
             for idx, cube in enumerate(cubes, start=1):
                 dims = cube["data"]["dimensions"]
                 meas = cube["data"]["measures"]
@@ -835,67 +1344,201 @@ def parse_dose_response_dataset(
                     allow_duplicate_x=True,
                     sort_by_x=False,
                 )
-                samples.append({"sample_id": label, "well": None, "concentration_nm": cs, "response": ys})
-            return {"source_format": "asm_json", "samples": samples}
+                samples.append({"sample_id": label, "well": None, "concentration_nm": cs, "response": ys, "censored_observations": []})
+            return {
+                "source_format": "asm_json",
+                "n_rows_read": sum(len(s["concentration_nm"]) for s in samples),
+                "n_rows_dropped": 0,
+                "dropped_reasons": {},
+                "censored_observations": [],
+                "samples": samples,
+            }
         raise ValueError("Unsupported dose-response JSON format.")
 
     headers, records, fmt = read_tabular_records(
         text=text, raw_bytes=raw_bytes, file_path=file_path, filename=filename, base_dir=base_dir
     )
-    conc_col = _find_col(headers, ("concentration_nm", "conc_nm", "dose_nm", "concentration", "conc_um", "conc_m", "dose"))
+    conc_col = _find_col(
+        headers,
+        (
+            "concentration_nm",
+            "conc_nm",
+            "dose_nm",
+            "concentration_um",
+            "conc_um",
+            "dose_um",
+            "concentration_mm",
+            "conc_mm",
+            "dose_mm",
+            "concentration_pm",
+            "conc_pm",
+            "dose_pm",
+            "concentration_m",
+            "conc_m",
+            "dose_m",
+            "concentration",
+            "conc",
+            "dose",
+        ),
+    )
     if not conc_col:
         raise ValueError(f"Dose-response dataset missing concentration column. Found: {headers}")
 
-    conc_unit = "nM"
-    cl = conc_col.lower()
-    if "_um" in cl or "(um)" in cl or "µm" in cl:
-        conc_unit = "uM"
-    elif "_pm" in cl or "(pm)" in cl:
-        conc_unit = "pM"
-    elif "_m" in cl and "_nm" not in cl and "_um" not in cl and "_mm" not in cl and "_pm" not in cl:
-        conc_unit = "M"
+    conc_unit = _infer_conc_unit(conc_col)
 
-    resp_col = _find_col(headers, ("response", "od450", "absorbance", "viability", "signal", "luminescence", "inhibition"))
-    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "compound", "sample", "variant"))
-    well_col = _find_col(headers, ("well", "well_id", "position"))
+    used_dr: set[str] = {conc_col}
+    resp_col = _find_col(
+        headers,
+        ("response", "od450", "absorbance", "viability", "signal", "luminescence", "inhibition"),
+        exclude=used_dr,
+    )
+    if resp_col:
+        used_dr.add(resp_col)
+    sample_col = _find_col(
+        headers,
+        ("sample_id", "variant_id", "construct_id", "compound", "sample", "variant"),
+        exclude=used_dr,
+    )
+    if sample_col:
+        used_dr.add(sample_col)
+    well_col = _find_col(headers, ("well", "well_id", "position"), exclude=used_dr)
 
     grouped: dict[str, dict[str, Any]] = {}
+    n_rows_read = len(records)
+    n_rows_dropped = 0
+    dropped_reasons: dict[str, int] = {}
+    censored_observations: list[dict[str, Any]] = []
+    censored_by_sample: dict[str, list[dict[str, Any]]] = {}
+    well_by_sample: dict[str, str | None] = {}
+
     if resp_col:
-        for rec in records:
-            c_val = _safe_float(rec.get(conc_col))
-            r_val = _safe_float(rec.get(resp_col))
-            if c_val is None or r_val is None or c_val <= 0:
-                continue
+        for row_idx, rec in enumerate(records, start=1):
             sid = str(rec.get(sample_col) or "Variant_1").strip() if sample_col else "Variant_1"
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            if row_well and sid not in well_by_sample:
+                well_by_sample[sid] = row_well
+            c_kind, c_val, c_cens, c_reason = _parse_cell_value(rec.get(conc_col), field_name=conc_col, row_index=row_idx)
+            r_kind, r_val, r_cens, r_reason = _parse_cell_value(rec.get(resp_col), field_name=resp_col, row_index=row_idx)
+
+            if c_kind != "value":
+                n_rows_dropped += 1
+                if c_kind == "censored" and c_cens is not None:
+                    _record_drop(dropped_reasons, c_reason or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": conc_col, "x": None, **c_cens}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                else:
+                    _record_drop(dropped_reasons, c_reason or "non_numeric")
+                continue
+
+            assert c_val is not None
+            if c_val <= 0.0:
+                n_rows_dropped += 1
+                _record_drop(dropped_reasons, "non_positive_concentration")
+                continue
+
+            c_nm = convert_conc_to_nm(c_val, conc_unit)
+            if r_kind != "value" or r_val is None:
+                n_rows_dropped += 1
+                if r_kind == "censored" and r_cens is not None:
+                    _record_drop(dropped_reasons, r_reason or "censored")
+                    ce = {
+                        "row_index": row_idx,
+                        "sample_id": sid,
+                        "well": row_well,
+                        "column": resp_col,
+                        "x": c_nm,
+                        "concentration_nm": c_nm,
+                        **r_cens,
+                    }
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                else:
+                    _record_drop(dropped_reasons, r_reason or "non_numeric")
+                continue
+
             g = grouped.setdefault(sid, {"sample_id": sid, "concentration_nm": [], "response": [], "well": None})
-            g["concentration_nm"].append(convert_conc_to_nm(c_val, conc_unit))
+            g["concentration_nm"].append(c_nm)
             g["response"].append(r_val)
-            if well_col and rec.get(well_col) and g["well"] is None:
-                g["well"] = str(rec[well_col]).strip().upper()
+            if row_well and g["well"] is None:
+                g["well"] = row_well
     else:
         val_cols = [h for h in headers if h not in (conc_col, well_col)]
         if not val_cols:
             raise ValueError("Dose-response wide table has no response columns.")
-        for rec in records:
-            c_val = _safe_float(rec.get(conc_col))
-            if c_val is None or c_val <= 0:
+        for row_idx, rec in enumerate(records, start=1):
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            c_kind, c_val, c_cens, c_reason = _parse_cell_value(rec.get(conc_col), field_name=conc_col, row_index=row_idx)
+            if c_kind != "value":
+                n_rows_dropped += 1
+                if c_kind == "censored" and c_cens is not None:
+                    _record_drop(dropped_reasons, c_reason or "censored")
+                    censored_observations.append(
+                        {"row_index": row_idx, "sample_id": "ALL", "well": row_well, "column": conc_col, "x": None, **c_cens}
+                    )
+                else:
+                    _record_drop(dropped_reasons, c_reason or "non_numeric")
+                continue
+            assert c_val is not None
+            if c_val <= 0.0:
+                n_rows_dropped += 1
+                _record_drop(dropped_reasons, "non_positive_concentration")
                 continue
             c_nm = convert_conc_to_nm(c_val, conc_unit)
             for col in val_cols:
-                r_val = _safe_float(rec.get(col))
-                if r_val is None:
-                    continue
                 sid = re.sub(r"[_-]?rep\d+$", "", col, flags=re.IGNORECASE).strip() or col
+                if row_well and sid not in well_by_sample:
+                    well_by_sample[sid] = row_well
+                r_kind, r_val, r_cens, r_reason = _parse_cell_value(rec.get(col), field_name=col, row_index=row_idx)
+                if r_kind != "value" or r_val is None:
+                    n_rows_dropped += 1
+                    if r_kind == "censored" and r_cens is not None:
+                        _record_drop(dropped_reasons, r_reason or "censored")
+                        ce = {
+                            "row_index": row_idx,
+                            "sample_id": sid,
+                            "well": row_well,
+                            "column": col,
+                            "x": c_nm,
+                            "concentration_nm": c_nm,
+                            **r_cens,
+                        }
+                        censored_observations.append(ce)
+                        censored_by_sample.setdefault(sid, []).append(ce)
+                    else:
+                        _record_drop(dropped_reasons, r_reason or "non_numeric")
+                    continue
                 g = grouped.setdefault(sid, {"sample_id": sid, "concentration_nm": [], "response": [], "well": None})
                 g["concentration_nm"].append(c_nm)
                 g["response"].append(r_val)
 
-    if not grouped:
+    if not grouped and not censored_by_sample:
         raise ValueError("No valid positive-concentration dose-response records extracted.")
+
+    out_samples: list[dict[str, Any]] = []
+    for sid, g in grouped.items():
+        g["censored_observations"] = censored_by_sample.get(sid, [])
+        out_samples.append(g)
+    for sid, c_list in censored_by_sample.items():
+        if sid not in grouped:
+            out_samples.append(
+                {
+                    "sample_id": sid,
+                    "concentration_nm": [],
+                    "response": [],
+                    "well": well_by_sample.get(sid),
+                    "censored_observations": c_list,
+                }
+            )
+
     return {
         "source_format": fmt,
         "response_label": resp_col or "Response",
-        "samples": list(grouped.values()),
+        "n_rows_read": n_rows_read,
+        "n_rows_dropped": n_rows_dropped,
+        "dropped_reasons": dropped_reasons,
+        "censored_observations": censored_observations,
+        "samples": out_samples,
     }
 
 
@@ -914,7 +1557,7 @@ def parse_sec_dataset(
     json_obj = _try_parse_json(text, raw_bytes, file_path, base_dir)
     if json_obj is not None:
         if "samples" in json_obj and isinstance(json_obj["samples"], list):
-            validated = []
+            validated: list[dict[str, Any]] = []
             for idx, s in enumerate(json_obj["samples"], start=1):
                 if not isinstance(s, dict):
                     raise ValueError(f"SEC JSON sample #{idx} must be an object.")
@@ -928,19 +1571,44 @@ def parse_sec_dataset(
                         "signal": ys,
                         "x_unit": str(s.get("x_unit") or "mL"),
                         "y_unit": str(s.get("y_unit") or "mAU"),
+                        "censored_observations": [],
                     }
                 )
-            return {"source_format": "json", "samples": validated}
+            return {
+                "source_format": "json",
+                "n_rows_read": sum(len(s["x"]) for s in validated),
+                "n_rows_dropped": 0,
+                "dropped_reasons": {},
+                "censored_observations": [],
+                "samples": validated,
+            }
         cubes = _extract_asm_datacubes(json_obj)
         if cubes:
-            samples = []
+            samples: list[dict[str, Any]] = []
             for idx, cube in enumerate(cubes, start=1):
                 dims = cube["data"]["dimensions"]
                 meas = cube["data"]["measures"]
                 label = str(cube.get("label") or f"ASM_SEC_{idx}")
                 xs, ys = validate_xy_arrays(dims[0], meas[0], label=label, min_points=15)
-                samples.append({"sample_id": label, "well": None, "x": xs, "signal": ys, "x_unit": "mL", "y_unit": "mAU"})
-            return {"source_format": "asm_json", "samples": samples}
+                samples.append(
+                    {
+                        "sample_id": label,
+                        "well": None,
+                        "x": xs,
+                        "signal": ys,
+                        "x_unit": "mL",
+                        "y_unit": "mAU",
+                        "censored_observations": [],
+                    }
+                )
+            return {
+                "source_format": "asm_json",
+                "n_rows_read": sum(len(s["x"]) for s in samples),
+                "n_rows_dropped": 0,
+                "dropped_reasons": {},
+                "censored_observations": [],
+                "samples": samples,
+            }
         raise ValueError("Unsupported SEC JSON format.")
 
     headers, records, fmt = read_tabular_records(
@@ -951,34 +1619,75 @@ def parse_sec_dataset(
         raise ValueError(f"SEC chromatogram missing volume/time column. Found: {headers}")
     x_unit = "min" if "time" in x_col.lower() or "min" in x_col.lower() else "mL"
 
-    sig_col = _find_col(headers, ("uv280_mau", "uv280", "absorbance_mau", "absorbance", "mau", "signal", "a280"))
-    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "injection", "sample"))
-    well_col = _find_col(headers, ("well", "well_id", "position"))
+    used_sec: set[str] = {x_col}
+    sig_col = _find_col(headers, ("uv280_mau", "uv280", "absorbance_mau", "absorbance", "mau", "signal", "a280"), exclude=used_sec)
+    if sig_col:
+        used_sec.add(sig_col)
+    sample_col = _find_col(headers, ("sample_id", "variant_id", "construct_id", "injection", "sample"), exclude=used_sec)
+    if sample_col:
+        used_sec.add(sample_col)
+    well_col = _find_col(headers, ("well", "well_id", "position"), exclude=used_sec)
 
     grouped: dict[str, dict[str, Any]] = {}
+    n_rows_read = len(records)
+    n_rows_dropped = 0
+    dropped_reasons: dict[str, int] = {}
+    censored_observations: list[dict[str, Any]] = []
+    censored_by_sample: dict[str, list[dict[str, Any]]] = {}
+
     if sig_col:
-        for rec in records:
-            xv = _safe_float(rec.get(x_col))
-            yv = _safe_float(rec.get(sig_col))
-            if xv is None or yv is None:
-                continue
+        for row_idx, rec in enumerate(records, start=1):
             sid = str(rec.get(sample_col) or "SEC_Sample_1").strip() if sample_col else "SEC_Sample_1"
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            xk, xv, xc, xr = _parse_cell_value(rec.get(x_col), field_name=x_col, row_index=row_idx)
+            yk, yv, yc, yr = _parse_cell_value(rec.get(sig_col), field_name=sig_col, row_index=row_idx)
+            if xk != "value" or yk != "value":
+                n_rows_dropped += 1
+                if yk == "censored" and yc is not None:
+                    _record_drop(dropped_reasons, yr or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": sig_col, "x": xv, **yc}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                elif xk == "censored" and xc is not None:
+                    _record_drop(dropped_reasons, xr or "censored")
+                    ce = {"row_index": row_idx, "sample_id": sid, "well": row_well, "column": x_col, "x": None, **xc}
+                    censored_observations.append(ce)
+                    censored_by_sample.setdefault(sid, []).append(ce)
+                else:
+                    _record_drop(dropped_reasons, xr or yr or "non_numeric")
+                continue
+            assert xv is not None and yv is not None
             g = grouped.setdefault(sid, {"well": None, "x": [], "y": []})
-            if well_col and rec.get(well_col) and g["well"] is None:
-                g["well"] = str(rec[well_col]).strip().upper()
+            if row_well and g["well"] is None:
+                g["well"] = row_well
             g["x"].append(xv)
             g["y"].append(yv)
     else:
         val_cols = [h for h in headers if h not in (x_col, well_col)]
         if not val_cols:
             raise ValueError("SEC table has no UV signal columns.")
-        for rec in records:
-            xv = _safe_float(rec.get(x_col))
-            if xv is None:
+        for row_idx, rec in enumerate(records, start=1):
+            row_well = str(rec[well_col]).strip().upper() if (well_col and rec.get(well_col)) else None
+            xk, xv, xc, xr = _parse_cell_value(rec.get(x_col), field_name=x_col, row_index=row_idx)
+            if xk != "value" or xv is None:
+                n_rows_dropped += 1
+                _record_drop(dropped_reasons, xr or "non_numeric")
+                if xk == "censored" and xc is not None:
+                    censored_observations.append(
+                        {"row_index": row_idx, "sample_id": "ALL", "well": row_well, "column": x_col, "x": None, **xc}
+                    )
                 continue
             for col in val_cols:
-                yv = _safe_float(rec.get(col))
-                if yv is None:
+                yk, yv, yc, yr = _parse_cell_value(rec.get(col), field_name=col, row_index=row_idx)
+                if yk != "value" or yv is None:
+                    n_rows_dropped += 1
+                    if yk == "censored" and yc is not None:
+                        _record_drop(dropped_reasons, yr or "censored")
+                        ce = {"row_index": row_idx, "sample_id": col, "well": row_well, "column": col, "x": xv, **yc}
+                        censored_observations.append(ce)
+                        censored_by_sample.setdefault(col, []).append(ce)
+                    else:
+                        _record_drop(dropped_reasons, yr or "non_numeric")
                     continue
                 g = grouped.setdefault(col, {"well": None, "x": [], "y": []})
                 g["x"].append(xv)
@@ -987,10 +1696,10 @@ def parse_sec_dataset(
     if not grouped:
         raise ValueError("No valid SEC chromatogram traces extracted.")
 
-    samples = []
+    samples_out: list[dict[str, Any]] = []
     for sid, g in grouped.items():
         xs, ys = validate_xy_arrays(g["x"], g["y"], label=f"SEC[{sid}]", min_points=15)
-        samples.append(
+        samples_out.append(
             {
                 "sample_id": sid,
                 "well": g.get("well"),
@@ -998,6 +1707,14 @@ def parse_sec_dataset(
                 "signal": ys,
                 "x_unit": x_unit,
                 "y_unit": "mAU",
+                "censored_observations": censored_by_sample.get(sid, []),
             }
         )
-    return {"source_format": fmt, "samples": samples}
+    return {
+        "source_format": fmt,
+        "n_rows_read": n_rows_read,
+        "n_rows_dropped": n_rows_dropped,
+        "dropped_reasons": dropped_reasons,
+        "censored_observations": censored_observations,
+        "samples": samples_out,
+    }

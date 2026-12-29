@@ -1,7 +1,7 @@
 import { type ChangeEvent, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Download, FlaskConical, ShieldAlert, Upload } from 'lucide-react';
 import { assaylinkApi, downloadTextFile, SprFitResult } from '../api/client';
-import { fmtSci, QcAlarmList, QcPill, SERIES_PALETTE } from './QcBadge';
+import { arrayExtent, fmtSci, QcAlarmList, QcPill, SERIES_PALETTE } from './QcBadge';
 
 interface Props {
   lang: 'zh' | 'en';
@@ -13,34 +13,67 @@ interface Props {
 export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props) {
   const [busy, setBusy] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [modelMode, setModelMode] = useState<'auto' | '1to1' | 'mtl' | 'two_state'>('auto');
+  const reqGenRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const loadSample = async (sampleName: string) => {
+  const loadSample = async (sampleName: string, modeOverride?: 'auto' | '1to1' | 'mtl' | 'two_state') => {
+    const reqId = ++reqGenRef.current;
+    const effectiveMode = modeOverride ?? modelMode;
+    if (modeOverride) setModelMode(modeOverride);
     setBusy(true);
     onError(null);
     try {
       const txt = await assaylinkApi.getSample(sampleName);
-      const fit = await assaylinkApi.fitSpr({ text: txt, filename: sampleName, is_demo: true });
+      const fit = await assaylinkApi.fitSpr({
+        text: txt,
+        filename: sampleName,
+        model_selection: effectiveMode,
+        is_demo: true,
+      });
+      if (reqId !== reqGenRef.current) return;
       onSprLoaded(fit);
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e));
+      if (reqId === reqGenRef.current) onError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (reqId === reqGenRef.current) setBusy(false);
+    }
+  };
+
+  const handleModelSwitch = async (nextMode: 'auto' | '1to1' | 'mtl' | 'two_state') => {
+    setModelMode(nextMode);
+    if (!sprData) return;
+    const reqId = ++reqGenRef.current;
+    setBusy(true);
+    onError(null);
+    try {
+      const fit = await assaylinkApi.refitSpr({
+        model_selection: nextMode,
+        sample_id: sprData.sample_id,
+      });
+      if (reqId !== reqGenRef.current) return;
+      onSprLoaded(fit);
+    } catch (e) {
+      if (reqId === reqGenRef.current) onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (reqId === reqGenRef.current) setBusy(false);
     }
   };
 
   const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const reqId = ++reqGenRef.current;
     setBusy(true);
     onError(null);
     try {
-      const fit = (await assaylinkApi.uploadFile('spr', file)) as SprFitResult;
+      const fit = (await assaylinkApi.uploadFile('spr', file, { model_selection: modelMode })) as SprFitResult;
+      if (reqId !== reqGenRef.current) return;
       onSprLoaded(fit);
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      if (reqId === reqGenRef.current) onError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (reqId === reqGenRef.current) setBusy(false);
       e.target.value = '';
     }
   };
@@ -68,14 +101,24 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
     const pw = W - ml - mr;
     const resTop = mt + mainH + gap;
 
-    const allT = sprData.curves.flatMap((c) => c.time_s);
-    const allY = sprData.curves.flatMap((c) => [...c.response, ...c.fitted]);
-    const allR = sprData.curves.flatMap((c) => c.residuals);
-    const tmin = Math.min(...allT);
-    const tmax = Math.max(...allT);
-    const ymin = Math.min(0, ...allY);
-    const ymax = Math.max(...allY) * 1.08 || 10;
-    const rAbs = Math.max(Math.abs(Math.min(...allR)), Math.abs(Math.max(...allR)), 0.5) * 1.2;
+    let tmin = Infinity;
+    let tmax = -Infinity;
+    let ymin = 0;
+    let ymax = -Infinity;
+    let rMin = 0;
+    let rMax = 0;
+    for (const c of sprData.curves) {
+      [tmin, tmax] = arrayExtent(c.time_s, tmin, tmax);
+      [ymin, ymax] = arrayExtent(c.response, ymin, ymax);
+      [ymin, ymax] = arrayExtent(c.fitted, ymin, ymax);
+      [rMin, rMax] = arrayExtent(c.residuals, rMin, rMax);
+    }
+    if (!Number.isFinite(tmin) || !Number.isFinite(tmax)) {
+      tmin = 0;
+      tmax = 1;
+    }
+    ymax = ymax > ymin ? ymax * 1.08 : ymin + 10;
+    const rAbs = Math.max(Math.abs(rMin), Math.abs(rMax), 0.5) * 1.2;
 
     const sx = (v: number) => ml + ((v - tmin) / Math.max(tmax - tmin, 1e-6)) * pw;
     const sy = (v: number) => mt + mainH - ((v - ymin) / Math.max(ymax - ymin, 1e-6)) * mainH;
@@ -138,12 +181,17 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
         <div>
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
             <FlaskConical className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-            {lang === 'zh' ? 'SPR / BLI 1:1 全局动力学拟合与工业质检' : 'SPR / BLI 1:1 Global Kinetics & Industrial QC'}
+            {lang === 'zh' ? 'SPR / BLI 全局动力学拟合与机理选模' : 'SPR / BLI Global Kinetics & AICc Model Selection'}
+            {sprData && (
+              <span className="px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 text-[10.5px] font-mono">
+                {sprData.model}
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {lang === 'zh'
-              ? '净室 SciPy/lmfit 共享 Rmax 全局拟合 · 内置 5% 解离不可辨识拦截、local Rmax >1.25x 与表面过载警报'
-              : 'Clean-room SciPy/lmfit shared-Rmax global NLLS · 5% dissociation gate, >1.25x local Rmax & overload checks'}
+              ? '净室 SciPy/lmfit 1:1 / MTL 传质 / 两态构象 AICc 自动选模 · 5% 解离拦截、local Rmax >1.25x 与表面过载警报'
+              : 'Clean-room SciPy/lmfit 1:1 / MTL / Two-State AICc selection · 5% decay gate, >1.25x local Rmax & overload checks'}
           </p>
         </div>
 
@@ -154,7 +202,15 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
             onClick={() => loadSample('sample_spr_binder_good.csv')}
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white transition cursor-pointer disabled:opacity-50"
           >
-            {lang === 'zh' ? '载入优秀 1:1 样例 (PASS)' : 'Load Good 1:1 Demo (PASS)'}
+            {lang === 'zh' ? '载入 1:1 样例 (PASS)' : '1:1 Good (PASS)'}
+          </button>
+          <button
+            data-testid="spr-load-mtl"
+            disabled={busy}
+            onClick={() => loadSample('sample_spr_mtl_transport.csv', 'auto')}
+            className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 dark:bg-blue-950/60 dark:hover:bg-blue-950 dark:text-blue-300 dark:border-blue-800 transition cursor-pointer disabled:opacity-50"
+          >
+            {lang === 'zh' ? '载入 MTL 传质样例 (AICc)' : 'MTL Demo (AICc)'}
           </button>
           <button
             data-testid="spr-load-trap"
@@ -163,7 +219,7 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:hover:bg-rose-950 dark:text-rose-300 dark:border-rose-800 flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            {lang === 'zh' ? '载入扁平解离陷阱 (<5% FAIL)' : 'Load Flat-Off Trap (<5% FAIL)'}
+            {lang === 'zh' ? '扁平解离陷阱 (<5% FAIL)' : 'Flat-Off Trap (<5% FAIL)'}
           </button>
           <input ref={fileRef} type="file" accept=".csv,.tsv,.txt,.xlsx,.json" onChange={handleUpload} className="hidden" />
           <button
@@ -199,16 +255,30 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                <span>{p.k_off_identifiable ? 'K_D (Global)' : 'K_D Upper Bound'}</span>
+                <span>
+                  {p.k_off_identifiable
+                    ? 'K_D (Global)'
+                    : p.kd_nm_upper_bound !== null
+                      ? 'K_D Upper Bound'
+                      : 'K_D Unidentifiable'}
+                </span>
                 <QcPill status={sprData.qc_status} size="xs" />
               </div>
               <div className="mt-1.5 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                {p.k_off_identifiable ? `${fmtSci(p.kd_nm, 3)} nM` : `≤ ${fmtSci(p.kd_nm_upper_bound, 3)} nM`}
+                {p.k_off_identifiable
+                  ? `${fmtSci(p.kd_nm, 3)} nM`
+                  : p.kd_nm_upper_bound !== null
+                    ? `≤ ${fmtSci(p.kd_nm_upper_bound, 3)} nM`
+                    : lang === 'zh'
+                      ? '不可辨识 (无上界)'
+                      : 'Unidentifiable'}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
                 {p.k_off_identifiable && p.kd_nm_ci95[0] !== null
                   ? `95% CI: [${fmtSci(p.kd_nm_ci95[0], 3)}, ${fmtSci(p.kd_nm_ci95[1], 3)}]`
-                  : 'k_off unidentifiable (<5%)'}
+                  : p.kd_nm_upper_bound !== null
+                    ? 'k_off unidentifiable (<5%)'
+                    : `k_off unidentifiable (${p.k_off_status ?? 'no bound'})`}
               </div>
             </div>
 
@@ -223,10 +293,17 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs">
               <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">k_off (s⁻¹)</div>
               <div className="mt-1.5 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                {p.k_off_identifiable ? fmtSci(p.k_off_s_inv, 3) : `≤ ${fmtSci(p.k_off_upper_bound_s_inv, 2)}`}
+                {p.k_off_identifiable
+                  ? fmtSci(p.k_off_s_inv, 3)
+                  : p.k_off_upper_bound_s_inv !== null
+                    ? `≤ ${fmtSci(p.k_off_upper_bound_s_inv, 2)}`
+                    : lang === 'zh'
+                      ? '不可辨识'
+                      : 'Unidentifiable'}
               </div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-                {lang === 'zh' ? '解离衰减' : 'Decay'}: {sprData.diagnostics.observed_dissociation_decay_pct.toFixed(1)}%
+                {lang === 'zh' ? '解离衰减' : 'Decay'}:{' '}
+                {(sprData.diagnostics.top_curve_dissociation_decay_pct ?? sprData.diagnostics.observed_dissociation_decay_pct).toFixed(1)}%
               </div>
             </div>
 
@@ -236,7 +313,7 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
               </div>
               <div className="mt-1.5 text-xl font-bold text-slate-900 dark:text-white tabular-nums">{p.rmax.toFixed(2)}</div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
-                Local spread: {sprData.diagnostics.local_rmax.spread_ratio.toFixed(2)}×
+                Local spread: {sprData.diagnostics.local_rmax.spread_ratio != null ? `${sprData.diagnostics.local_rmax.spread_ratio.toFixed(2)}×` : 'N/A'}
               </div>
             </div>
 
@@ -380,6 +457,101 @@ export function SprKineticsPanel({ lang, sprData, onSprLoaded, onError }: Props)
                   </div>
                 )}
               </div>
+
+              {/* AICc / BIC Model Comparison Card */}
+              {sprData.model_comparison && (
+                <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      {lang === 'zh' ? '机理模型对比 (AICc / BIC 自动选模)' : 'Mechanistic Model Comparison (AICc / BIC)'}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          ['auto', 'Auto AICc'],
+                          ['1to1', '1:1'],
+                          ['mtl', 'MTL'],
+                          ['two_state', '2-State'],
+                        ] as const
+                      ).map(([mKey, mLbl]) => (
+                        <button
+                          key={mKey}
+                          data-testid={`spr-model-${mKey}`}
+                          disabled={busy || !sprData}
+                          onClick={() => void handleModelSwitch(mKey)}
+                          className={`px-2 py-0.5 rounded-lg text-[10.5px] font-semibold cursor-pointer disabled:opacity-45 ${
+                            modelMode === mKey
+                              ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                              : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {mLbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
+                    {sprData.model_comparison.recommendation_reason}
+                  </p>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11px] font-mono tabular-nums">
+                      <thead>
+                        <tr className="text-left text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                          <th className="py-1">Model</th>
+                          <th className="py-1">AICc</th>
+                          <th className="py-1">ΔAICc</th>
+                          <th className="py-1">BIC</th>
+                          <th className="py-1">R²</th>
+                          <th className="py-1">RMSD</th>
+                          <th className="py-1">Extra</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.values(sprData.model_comparison.models).map((m) => {
+                          const isRec = m.model_id === sprData.recommended_model;
+                          const isSel = m.model_id === sprData.selected_model;
+                          const extra =
+                            m.parameters?.damkohler_number !== undefined
+                              ? `Da=${Number(m.parameters.damkohler_number).toFixed(2)}`
+                              : m.parameters?.ab_star_equilibrium_fraction !== undefined
+                                ? `AB*=${(Number(m.parameters.ab_star_equilibrium_fraction) * 100).toFixed(0)}%`
+                                : 'Baseline';
+                          return (
+                            <tr
+                              key={m.model_id}
+                              className={`border-b border-slate-100 dark:border-slate-800/60 ${
+                                isSel ? 'bg-teal-50/60 dark:bg-teal-950/30 font-semibold' : ''
+                              }`}
+                            >
+                              <td className="py-1.5 text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                                <span>{m.display_name}</span>
+                                {isRec && (
+                                  <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300 text-[9.5px] font-sans font-bold">
+                                    AICc★
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-1.5">{m.aicc.toFixed(1)}</td>
+                              <td className="py-1.5">{m.delta_aicc.toFixed(1)}</td>
+                              <td className="py-1.5">{m.bic.toFixed(1)}</td>
+                              <td className="py-1.5">{m.r_squared.toFixed(4)}</td>
+                              <td className="py-1.5">
+                                {m.rmsd.toFixed(3)}
+                                {m.residual_reduction_pct > 1 && (
+                                  <span className="ml-1 text-emerald-600 dark:text-emerald-400">
+                                    (-{m.residual_reduction_pct.toFixed(0)}%)
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-1.5 text-slate-500">{extra}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Industrial QC Panel */}
