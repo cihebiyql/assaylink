@@ -1,0 +1,109 @@
+name: Release (GitHub + Gated PyPI)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build static web workbench
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install package, verify license gate, lint, typecheck & tests
+        run: |
+          python -m pip install --upgrade pip build twine
+          pip install -e ".[dev]"
+          python packaging/collect_third_party_notices.py --check
+          ruff check src tests packaging
+          mypy src/assaylink packaging
+          pytest tests -q
+
+      - name: Build sdist & wheel + twine strict check + clean-venv smoke test + SHA256SUMS
+        run: |
+          python -m build --sdist --wheel
+          twine check --strict dist/*.whl dist/*.tar.gz
+          python -m venv /tmp/clean-release-venv
+          /tmp/clean-release-venv/bin/pip install --no-cache-dir dist/*.whl
+          /tmp/clean-release-venv/bin/assaylink --help
+          /tmp/clean-release-venv/bin/assaylink-mcp --help
+          /tmp/clean-release-venv/bin/assaylink version
+          /tmp/clean-release-venv/bin/python -c "
+          import assaylink
+          from assaylink.server.app import STATIC_UI_DIR
+          assert (STATIC_UI_DIR / 'index.html').is_file(), 'Missing static_ui/index.html in wheel'
+          assert (STATIC_UI_DIR / 'llms.txt').is_file(), 'Missing static_ui/llms.txt in wheel'
+          print('Clean-venv wheel smoke OK:', assaylink.__version__)
+          "
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload Python release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/*
+
+  github-release:
+    needs: [build-and-verify]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - name: Publish GitHub Release (wheel, sdist & SHA256SUMS.txt)
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+  publish-pypi:
+    needs: [build-and-verify]
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_PYPI_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/assaylink
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - name: Remove non-distribution checksum manifest before PyPI upload
+        run: rm -f dist/SHA256SUMS.txt
+      - name: Publish to PyPI via Trusted Publishing (OIDC)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true

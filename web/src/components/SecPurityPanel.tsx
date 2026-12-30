@@ -422,7 +422,7 @@ export function SecPurityPanel({ lang, secData, sessionEpoch, onSecLoaded, onErr
                   <span className="font-mono tabular-nums opacity-80">{s.summary.monomer_pct.toFixed(1)}%</span>
                   {(s.summary.shoulders_resolved ?? 0) > 0 && (
                     <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/70 dark:text-amber-200 text-[9.5px] font-bold">
-                      EMG肩峰
+                      {lang === 'zh' ? 'EMG肩峰' : 'EMG Shoulder'}
                     </span>
                   )}
                   <QcPill status={s.qc_status} size="xs" />

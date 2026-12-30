@@ -405,19 +405,21 @@ def render_dose_response_svg(batch_or_sample: dict[str, Any], *, sample_id: str 
         return res_top + res_h / 2.0 - (v / rmax_abs) * (res_h / 2.0)
 
     q_val = focus["statistics"]["q_value_bh"]
+    fdr_eval = bool(focus["statistics"].get("fdr_evaluable", True))
     fdr_ok = bool(focus["statistics"].get("fdr_pass", False))
     xc50_ident = bool(focus.get("xc50_identifiable", True)) and focus.get("xc50_nm") is not None
     lof_p = focus["statistics"].get("lack_of_fit_p")
     lof_txt = f" · LOF p = {_fmt_sci(lof_p, 2)}" if (fdr_ok and lof_p is not None) else ""
     hk_txt = " · HOOK SUSPECTED" if (focus.get("hook_effect") or {}).get("detected") else ""
     metric_escaped = escape(str(focus.get("metric_name") or "IC50"))
-    if not xc50_ident:
+    if (not fdr_eval) or (fdr_ok and not xc50_ident):
         lb = focus.get("xc50_nm_lower_bound")
         ub = focus.get("xc50_nm_upper_bound")
+        tag = "extrapolated" if (fdr_eval and focus.get("xc50_extrapolated")) else "censored"
         bound_str = (
-            f"{metric_escaped} &gt;= {_fmt_sci(lb, 3)} nM (censored)"
+            f"{metric_escaped} &gt;= {_fmt_sci(lb, 3)} nM ({tag})"
             if lb is not None
-            else (f"{metric_escaped} &lt;= {_fmt_sci(ub, 3)} nM (censored)" if ub is not None else "Censored asymptote")
+            else (f"{metric_escaped} &lt;= {_fmt_sci(ub, 3)} nM ({tag})" if ub is not None else "Censored asymptote")
         )
         potency_sub = bound_str
     elif fdr_ok:

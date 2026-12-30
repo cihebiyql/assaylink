@@ -4,16 +4,17 @@
 
 **开源、纯本地运行的生物物理湿实验曲线拟合与干湿闭环工作台（MIT 协议、零 GPL 依赖）：覆盖 SPR/BLI 动力学、nanoDSF 热稳定性、4PL ELISA 剂量-响应、SEC-HPLC 分峰纯度、离线 HTML 综合报告以及 SeqClone / FigMOL 干湿回写。**
 
-Part of the open-source protein design suite matrix:
+Part of the open-source protein design suite matrix ([Unified Suite Portal](https://bio.xueguo.us/)):
 - [**FigMOL**](https://cihebiyql.github.io/figmol/) ([GitHub](https://github.com/cihebiyql/figmol)) — 3D structure, interactions & triage
 - [**SeqClone**](https://cihebiyql.github.io/seqclone/) ([GitHub](https://github.com/cihebiyql/seqclone)) — MSA, antibody numbering & 96/384 batch cloning
 - [**FigDock**](https://cihebiyql.github.io/figdock/) ([GitHub](https://github.com/cihebiyql/figdock)) — molecular docking & virtual screening
 - [**AssayLink**](https://cihebiyql.github.io/assaylink/) ([GitHub](https://github.com/cihebiyql/assaylink)) — SPR/BLI, nanoDSF, 4PL ELISA, SEC-HPLC fitting, offline biophysical dossiers & 3D wet-lab overlay
 
-> **Interactive Showcase & Local Execution Notice**
+> **Interactive Showcase, GitHub Release & Local Execution Notice**
 > - **Project Showcase (GitHub Pages)**: Explore verified workflow captures, QC readouts, CLI/MCP/HTTP surfaces, and copyable reproduction commands at **`https://cihebiyql.github.io/assaylink/`** (static interactive showcase; no simulated cloud backend).
+> - **Official `v0.2.0` Release**: Prebuilt Python wheels (`.whl`), source tarballs (`.tar.gz`), and `SHA256SUMS.txt` are distributed via [GitHub Releases (`v0.2.0`)](https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0).
 > - **Local-First Computation**: Full SPR/BLI, nanoDSF, 4PL ELISA, SEC-HPLC EMG deconvolution, offline Biophysical Dossier compilation, and 9-tool MCP execution run strictly locally on **`http://127.0.0.1`** with zero outbound network requests.
-> - **PyPI Distribution**: `assaylink` is **not yet published on PyPI** (HTTP 404 at `pypi.org/pypi/assaylink/json`). Install from a source checkout of `main` rather than a PyPI package-name install.
+> - **PyPI Distribution**: `assaylink` is **not yet published on PyPI** (HTTP 404 at `pypi.org/pypi/assaylink/json`). Install from the official GitHub Release `v0.2.0` wheel or a source checkout rather than a PyPI package-name install.
 
 ---
 
@@ -47,9 +48,25 @@ All screenshots below were captured locally from the built AssayLink `v0.2.0` We
 
 ---
 
-## Installation & Local Quick Start (Source Checkout)
+## Installation & Local Quick Start (`v0.2.0` Release Wheel or Source)
 
-> Requires **Python >= 3.11**. Commands below use independent lines (compatible with Windows PowerShell 5.1, macOS, and Linux — no `&&` chaining required). Prebuilt frontend assets are already bundled in `src/assaylink/static_ui/`, so Node.js is only needed if you modify `web/`.
+> Requires **Python >= 3.11**. Commands below use independent lines (compatible with Windows PowerShell 5.1, macOS, and Linux — no `&&` chaining required). Prebuilt frontend assets are already bundled in the release wheel and `src/assaylink/static_ui/`, so Node.js is only needed if you modify `web/`.
+
+### Option A — Prebuilt Wheel from [GitHub Releases (`v0.2.0`)](https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0)
+
+```powershell
+# 1. Create and activate a virtual environment
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. Install the official v0.2.0 wheel directly from GitHub Releases (PyPI not yet published)
+pip install https://github.com/cihebiyql/assaylink/releases/download/v0.2.0/assaylink-0.2.0-py3-none-any.whl
+
+# 3. Launch the local Web Workbench (strictly 127.0.0.1)
+assaylink open --port 8768
+```
+
+### Option B — Source Checkout (`main` branch, `v0.2.0`)
 
 ```powershell
 # 1. Clone the repository (main branch, v0.2.0)
@@ -195,13 +212,14 @@ See [SECURITY.md](./SECURITY.md) for full details.
 
 AssayLink is released under the **MIT License**. See [LICENSE](./LICENSE) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
-If you use AssayLink in academic or industrial research, please cite [CITATION.cff](./CITATION.cff) (note: `date-released` is intentionally omitted until `v0.2.0` is formally tagged and released):
+If you use AssayLink in academic or industrial research, please cite [CITATION.cff](./CITATION.cff):
 
 ```bibtex
 @software{yu_assaylink,
   author = {Yu, Qiule},
   title = {AssayLink: Local-First Biophysical Curve Fitting \& Dry-Wet Closed-Loop Workbench},
   version = {0.2.0},
+  year = {2026},
   license = {MIT},
   url = {https://github.com/cihebiyql/assaylink}
 }

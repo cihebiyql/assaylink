@@ -11,11 +11,46 @@ Hardened guarantees:
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any, Literal
 
 import lmfit
 import numpy as np
 from scipy import signal, special, stats
+
+
+def _lmfit_minimize_safe(
+    residuals_fn: Any,
+    params: lmfit.Parameters,
+    *,
+    method: str,
+    max_nfev: int | None = None,
+) -> lmfit.minimizer.MinimizerResult:
+    """Run lmfit.minimize and invalidate indefinite/singular covariance matrices cleanly."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"invalid value encountered in sqrt",
+            category=RuntimeWarning,
+            module=r"lmfit\.minimizer",
+        )
+        res = lmfit.minimize(residuals_fn, params, method=method, max_nfev=max_nfev)
+    cov = getattr(res, "covar", None)
+    if cov is not None:
+        cov_arr = np.asarray(cov, dtype=float)
+        if (
+            (not bool(getattr(res, "errorbars", False)))
+            or cov_arr.ndim != 2
+            or cov_arr.shape[0] != cov_arr.shape[1]
+            or (not np.all(np.isfinite(cov_arr)))
+            or bool(np.any(np.diag(cov_arr) < 0.0))
+        ):
+            res.covar = None
+            res.errorbars = False
+            for par in res.params.values():
+                par.stderr = None
+                par.correl = None
+    return res
 
 
 def _compute_info_criteria_raw(ss_res: float, n_points: int, n_fit_params: int) -> tuple[float, float]:
@@ -264,7 +299,7 @@ def _fit_dual_domain_candidate(
         params.add("a1", value=half_amp, min=-y_span * 2.0, max=y_span * 2.0)
         params.add("a2", value=half_amp, min=-y_span * 2.0, max=y_span * 2.0)
         params.add("m_u", value=0.0, min=-max_slope, max=max_slope)
-        res = lmfit.minimize(_res, params, method="least_squares", max_nfev=500)
+        res = _lmfit_minimize_safe(_res, params, method="least_squares", max_nfev=500)
         if not math.isfinite(float(res.chisqr)):
             continue
         if best_any is None or res.chisqr < best_any.chisqr:
@@ -285,7 +320,7 @@ def _fit_dual_domain_candidate(
         and (0.3 < p["k2"].value < 9.5)
     ):
         try:
-            pol = lmfit.minimize(_res, p.copy(), method="leastsq", max_nfev=250)
+            pol = _lmfit_minimize_safe(_res, p.copy(), method="leastsq", max_nfev=250)
             if pol.success and math.isfinite(float(pol.chisqr)) and pol.chisqr <= best_res.chisqr * 1.0001:
                 best_res = pol
                 p = best_res.params
@@ -473,7 +508,7 @@ def fit_single_thermal_curve(
         params.add("m_n", value=float(np.clip(m_n0, -max_slope, max_slope)), min=-max_slope, max=max_slope)
         params.add("y_u", value=float(b_u0))
         params.add("m_u", value=float(np.clip(m_u0, -max_slope, max_slope)), min=-max_slope, max=max_slope)
-        res = lmfit.minimize(_residuals, params, method="least_squares")
+        res = _lmfit_minimize_safe(_residuals, params, method="least_squares")
         if best_res is None or res.chisqr < best_res.chisqr:
             best_res = res
 
@@ -482,7 +517,7 @@ def fit_single_thermal_curve(
     p = best_res.params
     if (t_min + 1.2 < p["tm"].value < t_max - 1.2) and (0.25 < p["k_slope"].value < 11.5):
         try:
-            pol = lmfit.minimize(_residuals, p.copy(), method="leastsq")
+            pol = _lmfit_minimize_safe(_residuals, p.copy(), method="leastsq")
             if pol.chisqr <= best_res.chisqr * 1.0001:
                 best_res = pol
                 p = best_res.params
@@ -643,6 +678,14 @@ def fit_single_thermal_curve(
 
     transition_snr = delta_signal / max(rmsd, 1e-9)
 
+    tm_at_scan_edge = bool(dual_fit["tm1_bound"]) if (use_dual and dual_fit is not None) else (
+        (tm <= t_min + 1.05) or (tm >= t_max - 1.05)
+    )
+    tm_identifiable = (not tm_at_scan_edge) and (transition_snr >= 4.0)
+    if not tm_identifiable:
+        tm_ci = [None, None]
+        t_onset_ci = [None, None]
+
     # --- 4. Thermal & Colloidal QC Alarms ---
     qc_alarms: list[dict[str, Any]] = []
     if transition_snr < 8.0 or delta_signal < 0.005:
@@ -655,7 +698,20 @@ def fit_single_thermal_curve(
                 "message": "Weak unfolding amplitude relative to noise; check protein concentration or Trp/Tyr content.",
             }
         )
-    if (tm - t_min) < 5.0 or (t_max - (tm2_c if tm2_c is not None else tm)) < 5.0:
+    if tm_at_scan_edge:
+        qc_alarms.append(
+            {
+                "code": "TM_EXTRAPOLATED_UNIDENTIFIABLE",
+                "severity": "FAIL",
+                "metric": f"T_m pinned at scan limit [{t_min:.1f}, {t_max:.1f}] °C (fit={tm:.2f} °C)",
+                "threshold": "Interior T_m strictly inside thermal scan window",
+                "message": (
+                    "Fitted T_m is pinned at the temperature scan boundary; unfolding transition lies outside "
+                    "the measured window and point T_m / 95% CI cannot be reliably identified."
+                ),
+            }
+        )
+    elif (tm - t_min) < 5.0 or (t_max - (tm2_c if tm2_c is not None else tm)) < 5.0:
         qc_alarms.append(
             {
                 "code": "TM_NEAR_SCAN_BOUNDARY",
@@ -787,6 +843,7 @@ def fit_single_thermal_curve(
         "sample_id": sample_id,
         "well": well,
         "selected_model": selected_model,
+        "tm_identifiable": tm_identifiable,
         "tm_c": round(tm, 3),
         "tm_ci95_c": tm_ci,
         "tm2_c": tm2_c,

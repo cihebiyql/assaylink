@@ -1006,7 +1006,8 @@
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="#showcase" data-i18n="cta_showcase">Explore Interactive Showcase</a>
-        <a class="btn" href="#install" data-i18n="cta_install">Install from Source</a>
+        <a class="btn" href="https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0" data-i18n="cta_release">Download v0.2.0 Release</a>
+        <a class="btn" href="#install" data-i18n="cta_install">Install Wheel / Source</a>
         <a class="btn" href="#surfaces" data-i18n="cta_surfaces">CLI / MCP / HTTP Reference</a>
         <a class="btn" href="https://cihebiyql.github.io/assaylink/llms.txt">llms.txt</a>
       </div>
@@ -1388,9 +1389,9 @@ assaylink dossier-export --plate-map src/assaylink/samples/sample_seqclone_plate
 
       <div class="notice-bar is-amber" role="note">
         <div>
-          <span class="notice-tag">PyPI Status: Not Yet Published (HTTP 404)</span>
+          <span class="notice-tag">GitHub Release v0.2.0 · PyPI Not Yet Published (HTTP 404)</span>
           <span data-i18n="pypi_notice">
-            Install AssayLink directly from the GitHub source checkout below rather than running a PyPI package-name install.
+            Install AssayLink from the official <a href="https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0">GitHub Release v0.2.0 prebuilt wheel</a> or source checkout below rather than a PyPI package-name install.
           </span>
         </div>
       </div>
@@ -1399,10 +1400,20 @@ assaylink dossier-export --plate-map src/assaylink/samples/sample_seqclone_plate
         <div class="card">
           <h3>Quick Start (Windows PowerShell 5.1 / macOS / Linux)</h3>
           <p>Commands use independent lines (compatible with Windows PowerShell 5.1 with no <code>&amp;&amp;</code> chaining). On macOS/Linux, activate via <code>source .venv/bin/activate</code>.</p>
+          <div class="cmd-box" style="margin-bottom: 10px;">
+            <div class="cmd-head">
+              <span>Option A — Official v0.2.0 Wheel (GitHub Releases)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-wheel">Copy Wheel Install</button>
+            </div>
+            <pre id="cmd-wheel">python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install https://github.com/cihebiyql/assaylink/releases/download/v0.2.0/assaylink-0.2.0-py3-none-any.whl
+assaylink open --port 8768 --offline</pre>
+          </div>
           <div class="cmd-box">
             <div class="cmd-head">
-              <span>Clone, Install &amp; Launch on 127.0.0.1</span>
-              <button type="button" class="btn btn-sm" data-copy-target="cmd-install">Copy Install Commands</button>
+              <span>Option B — Source Checkout (main branch)</span>
+              <button type="button" class="btn btn-sm" data-copy-target="cmd-install">Copy Source Install</button>
             </div>
             <pre id="cmd-install">git clone https://github.com/cihebiyql/assaylink.git
 cd assaylink
@@ -1529,7 +1540,7 @@ assaylink open --port 8768 --offline</pre>
     <section id="ecosystem" class="section" aria-labelledby="eco-heading">
       <div class="section-head">
         <h2 id="eco-heading" data-i18n="eco_heading">Open-Source Protein Design Suite Matrix</h2>
-        <span class="section-meta">MIT License · Local-first dry-wet workflow</span>
+        <span class="section-meta">MIT License · Local-first dry-wet workflow · <a href="https://bio.xueguo.us/">Unified Suite Portal</a></span>
       </div>
       <div class="suite-grid">
         <div class="suite-card">
@@ -1593,6 +1604,7 @@ assaylink open --port 8768 --offline</pre>
   author = {Yu, Qiule},
   title = {AssayLink: Local-First Biophysical Curve Fitting \&amp; Dry-Wet Closed-Loop Workbench},
   version = {0.2.0},
+  year = {2026},
   license = {MIT},
   url = {https://github.com/cihebiyql/assaylink}
 }</pre>
@@ -1607,10 +1619,12 @@ assaylink open --port 8768 --offline</pre>
         <strong>AssayLink v0.2.0</strong> · Copyright © 2026 Qiule Yu · MIT License · Local-first on <code>127.0.0.1</code>
       </div>
       <div class="footer-links">
+        <a href="https://bio.xueguo.us/">Suite Portal</a>
         <a href="https://cihebiyql.github.io/figmol/">FigMOL</a>
         <a href="https://cihebiyql.github.io/seqclone/">SeqClone</a>
         <a href="https://cihebiyql.github.io/figdock/">FigDock</a>
         <a href="https://cihebiyql.github.io/assaylink/">AssayLink</a>
+        <a href="https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0">Release v0.2.0</a>
         <a href="https://github.com/cihebiyql/assaylink">GitHub</a>
         <a href="https://cihebiyql.github.io/assaylink/llms.txt">llms.txt</a>
         <a href="https://cihebiyql.github.io/assaylink/sitemap.xml">sitemap.xml</a>
@@ -1664,7 +1678,8 @@ assaylink open --port 8768 --offline</pre>
           hero_title: "Biophysical Wet-Lab Curve Fitting & Dry-Wet Closed-Loop Workbench",
           hero_en: "Clean-room SciPy/lmfit fitting for SPR/BLI global kinetics, nanoDSF dual-domain thermal stability, 4PL ELISA potency, and SEC-HPLC EMG deconvolution—bridging SeqClone plates directly to FigMOL 3D wet-lab overlays on 127.0.0.1.",
           cta_showcase: "Explore Interactive Showcase",
-          cta_install: "Install from Source",
+          cta_release: "Download v0.2.0 Release",
+          cta_install: "Install Wheel / Source",
           cta_surfaces: "CLI / MCP / HTTP Reference",
           showcase_heading: "Interactive Static Showcase",
           install_heading: "Local Installation & Privacy Boundary",
@@ -1676,10 +1691,11 @@ assaylink open --port 8768 --offline</pre>
           hero_title: "AssayLink — 本地优先的生物物理曲线拟合与干湿闭环工作台",
           hero_en: "基于 SciPy/lmfit 洁净室实现 SPR/BLI 全局动力学、nanoDSF 双域热稳定、4PL ELISA 与 SEC-HPLC EMG 分峰纯度分析，在 127.0.0.1 本地无缝衔接 SeqClone 孔板与 FigMOL 三维回写。",
           cta_showcase: "浏览交互式场景演示",
-          cta_install: "源码安装与离线运行",
+          cta_release: "下载 v0.2.0 发行版",
+          cta_install: "安装 Wheel / 源码",
           cta_surfaces: "CLI / MCP / HTTP 速览",
           showcase_heading: "交互式静态场景浏览器",
-          install_heading: "本地源码安装与离线隐私边界",
+          install_heading: "本地安装与离线隐私边界",
           surfaces_heading: "全量接口与数据集清单 (v0.2.0)",
           eco_heading: "开源蛋白设计四套件生态矩阵",
           cite_heading: "MIT 许可证与学术引用"

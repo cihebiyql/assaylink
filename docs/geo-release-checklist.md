@@ -16,7 +16,7 @@
 | GitHub Description & Topics | Empty / 0 topics | Apply Section 3 description (`212` chars) & `20` topics |
 | Custom Social Preview | Prepared at `site/og-card.png` (`1280×640`, `< 1 MB`, `IHDR`/`IDAT`/`IEND` only) | Upload `site/og-card.png` in Settings -> General -> Social preview |
 | License | `MIT License` | `MIT License` (zero GPL, CI-enforced) |
-| PyPI Status | Not published — HTTP `404 Not Found` (no name conflict) | Remains source-install (`pip install -e ".[dev]"`) until optional future PyPI release |
+| PyPI Status | Not published — HTTP `404 Not Found` (no name conflict) | Distributed via [GitHub Release `v0.2.0`](https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0) wheel & source install; gated OIDC PyPI upload (`vars.ENABLE_PYPI_PUBLISH == 'true'`) |
 
 ---
 
@@ -83,13 +83,15 @@ biophysics, spr, bli, nanodsf, dsf, elisa, 4pl, sec-hplc, curve-fitting, protein
 - [x] Synchronized 4-way byte-identical `llms.txt` (`llms.txt`, `site/llms.txt`, `web/public/llms.txt`, `src/assaylink/static_ui/llms.txt`).
 - [x] Fixed `SECURITY.md` (`0.2.x` Supported Versions) and `tests/test_security_compliance_api_cli_mcp.py` (`9-tool MCP` docstring).
 - [x] Verified desktop (`1440×900`) and mobile (`390×844`) Playwright checks (`0` console/page/network/CDN errors, `0` horizontal overflow, `CLS = 0`).
+- [x] Added `.github/workflows/release.yml` (tag `v*` GitHub Release attaching `.whl`, `.tar.gz`, and `SHA256SUMS.txt`, with clean-venv CLI/MCP wheel smoke test and gated OIDC PyPI publishing).
+- [x] Set `date-released: "2026-12-30"` in `CITATION.cff` and synced `web/package-lock.json` to `0.2.0`.
 - [x] Passed full `pytest`, `ruff`, `mypy`, `npm ci` + `tsc` + `vite build`, and `packaging/collect_third_party_notices.py --check`.
 
 ### Phase C (Execute After Independent Review & Maintainer Approval)
 - [ ] **Branch Cleanup & Squash-Merge**: Squash-merge the reviewed `v0.2.0` + GitHub Pages launch branch into `main` so public commit history contains zero internal review codenames, and delete remote branch `origin/feat/v02-advanced-models` before switching visibility.
 - [ ] **Switch Visibility (`PRIVATE` -> `PUBLIC`)**: Apply GitHub Description, Homepage (`https://cihebiyql.github.io/assaylink/`), 20 Topics, and Social Preview (`site/og-card.png`).
 - [ ] **Deploy GitHub Pages**: Publish `site/` to `https://cihebiyql.github.io/assaylink/` (via GitHub Actions Pages workflow or `gh-pages` branch) and verify HTTP `200` on `/`, `/og-card.png`, `/robots.txt`, `/sitemap.xml`, `/llms.txt`, and `/assets/01..05*.png`.
-- [ ] **Tag `v0.2.0` & Update `CITATION.cff`**: Add `date-released: "YYYY-MM-DD"` to `CITATION.cff`, create annotated tag `v0.2.0`, and publish GitHub Release with notes from `CHANGELOG.md`. (Note: `.github/workflows/` has `ci.yml` only and no `release.yml`, so tagging `v0.2.0` will not trigger an unintended PyPI upload.)
+- [ ] **Tag `v0.2.0` & Publish GitHub Release**: Create annotated tag `v0.2.0` to trigger `.github/workflows/release.yml` (attaching `.whl`, `.tar.gz`, and `SHA256SUMS.txt`; PyPI OIDC job skips cleanly until `vars.ENABLE_PYPI_PUBLISH == 'true'`).
 - [ ] **CI Green Gate**: Confirm both `lint-and-license-gate` and `frontend-and-full-gate` pass on public `main`.
 - [ ] **Post-Launch Search & Schema Verification**:
   - Submit `https://cihebiyql.github.io/assaylink/sitemap.xml` in Google Search Console and run URL Inspection on `/`.

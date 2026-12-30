@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import math
 import re
 from datetime import UTC, datetime
@@ -27,7 +28,10 @@ from assaylink._version import __version__
 from assaylink.compiler.svg_plots import render_calibration_svg
 from assaylink.security import safe_child_path, sanitize_csv_cell, validate_safe_path, validate_safe_stem
 
+_logger = logging.getLogger(__name__)
 _WELL_RE = re.compile(r"^([A-P])(0?[1-9]|1[0-9]|2[0-4])$")
+_MUTATION_SPLIT_RE = re.compile(r"[/,+]+")
+_MUTATION_TOKEN_RE = re.compile(r"^(?P<wt>[A-Z])(?P<pos>\d+)(?P<ins>[a-z]?)(?P<mut>[A-Z*])$")
 
 
 class FigMolCalibrationPairModel(BaseModel):
@@ -132,6 +136,7 @@ class FigMolWetlabOverlayModel(BaseModel):
     calibration: FigMolCalibrationModel
     figmol_color_scale: dict[str, str]
     residue_overlays: list[dict[str, Any]]
+    mutation_warnings: list[dict[str, str]] = Field(default_factory=list)
     constructs: list[FigMolConstructRecordModel]
 
     model_config = {"populate_by_name": True}
@@ -439,7 +444,10 @@ def _compute_calibration(constructs: list[dict[str, Any]], metric: str = "auto")
     }
 
 
-def _extract_residue_overlays(constructs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _extract_residue_overlays(
+    constructs: list[dict[str, Any]],
+    warnings_out: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
     wt_cand = next((c for c in constructs if "wt" in c["construct_id"].lower()), None)
     wt_tm = wt_cand.get("tm_c") if wt_cand else None
     wt_pkd = (
@@ -471,28 +479,72 @@ def _extract_residue_overlays(constructs: list[dict[str, Any]]) -> list[dict[str
         delta_pkd = round(cur_pkd - wt_pkd, 3) if (cur_pkd is not None and wt_pkd is not None) else None
         delta_pic50 = round(cur_pic50 - wt_pic50, 3) if (cur_pic50 is not None and wt_pic50 is not None) else None
         delta_tm = round(float(c["tm_c"]) - float(wt_tm), 3) if (c.get("tm_c") is not None and wt_tm is not None) else None
-        for mut in muts:
-            text = str(mut).strip()
-            chain = str(c.get("chain_id") or "B")
-            if ":" in text:
-                chain, text = text.split(":", 1)
-            digits = "".join(ch for ch in text if ch.isdigit())
-            if not digits:
-                continue
-            overlays.append(
-                {
-                    "chain": chain.strip(),
-                    "residue_seq": int(digits),
-                    "mutation": text,
-                    "construct_id": c["construct_id"],
-                    "well": c.get("well"),
-                    "delta_pkd": delta_pkd,
-                    "delta_pic50": delta_pic50,
-                    "delta_tm_c": delta_tm,
-                    "monomer_pct": c.get("monomer_pct"),
-                    "qc_status": c["overall_qc"],
-                }
+        default_chain = str(c.get("chain_id") or "B").strip() or "B"
+
+        def _record_malformed(raw_entry: str, token: str, reason: str, _c: dict[str, Any] = c) -> None:
+            _logger.warning(
+                "Skipping malformed mutation token %r (from %r) on construct %r: %s",
+                token,
+                raw_entry,
+                _c["construct_id"],
+                reason,
             )
+            if warnings_out is not None:
+                warnings_out.append(
+                    {
+                        "construct_id": str(_c["construct_id"]),
+                        "raw_mutation": raw_entry,
+                        "token": token,
+                        "reason": reason,
+                    }
+                )
+            alarms = _c.get("qc_alarms")
+            if isinstance(alarms, list) and "BRIDGE:MALFORMED_MUTATION" not in alarms:
+                alarms.append("BRIDGE:MALFORMED_MUTATION")
+
+        for mut in muts:
+            raw_entry = str(mut).strip()
+            if not raw_entry:
+                continue
+            active_chain = default_chain
+            for raw_part in _MUTATION_SPLIT_RE.split(raw_entry):
+                part = raw_part.strip()
+                if not part:
+                    _record_malformed(raw_entry, raw_part, "empty_compound_mutation_token")
+                    continue
+                tok_chain = active_chain
+                tok_body = part
+                if ":" in part:
+                    ch_part, tok_body = part.split(":", 1)
+                    ch_part = ch_part.strip()
+                    tok_body = tok_body.strip()
+                    if not ch_part:
+                        _record_malformed(raw_entry, part, "empty_chain_prefix")
+                        continue
+                    tok_chain = ch_part
+                    active_chain = tok_chain
+                m = _MUTATION_TOKEN_RE.match(tok_body)
+                if m is None:
+                    _record_malformed(raw_entry, part, "malformed_mutation_token")
+                    continue
+                ins_code = m.group("ins") or None
+                overlays.append(
+                    {
+                        "chain": tok_chain,
+                        "residue_seq": int(m.group("pos")),
+                        "insertion_code": ins_code,
+                        "wt_aa": m.group("wt"),
+                        "mut_aa": m.group("mut"),
+                        "mutation": tok_body,
+                        "construct_id": c["construct_id"],
+                        "well": c.get("well"),
+                        "delta_pkd": delta_pkd,
+                        "delta_pic50": delta_pic50,
+                        "delta_tm_c": delta_tm,
+                        "monomer_pct": c.get("monomer_pct"),
+                        "qc_status": c["overall_qc"],
+                    }
+                )
     return overlays
 
 
@@ -972,12 +1024,13 @@ def build_figmol_wetlab_overlay(
     if thermal_fit:
         for s in thermal_fit.get("samples") or []:
             rec = _resolve_record(s["sample_id"], well=s.get("well"))
-            rec["tm_c"] = s["tm_c"]
-            rec["tm_ci95_c"] = s["tm_ci95_c"]
-            rec["tm2_c"] = s.get("tm2_c")
-            rec["t_onset_c"] = s["t_onset_c"]
+            tm_ident = bool(s.get("tm_identifiable", True))
+            rec["tm_c"] = s["tm_c"] if tm_ident else None
+            rec["tm_ci95_c"] = s["tm_ci95_c"] if tm_ident else None
+            rec["tm2_c"] = s.get("tm2_c") if tm_ident else None
+            rec["t_onset_c"] = s["t_onset_c"] if tm_ident else None
             rec["t_agg_c"] = s.get("t_agg_c")
-            rec["delta_tm_c"] = s.get("delta_tm_c")
+            rec["delta_tm_c"] = s.get("delta_tm_c") if tm_ident else None
             rec["thermal_qc"] = s["qc_status"]
             for al in s.get("qc_alarms") or []:
                 if al.get("severity") in ("WARN", "FAIL"):
@@ -1032,7 +1085,8 @@ def build_figmol_wetlab_overlay(
         )
 
     calibration = _compute_calibration(constructs, metric=calibration_metric)
-    residue_overlays = _extract_residue_overlays(constructs)
+    mutation_warnings: list[dict[str, str]] = []
+    residue_overlays = _extract_residue_overlays(constructs, warnings_out=mutation_warnings)
 
     raw_overlay = {
         "schema": "assaylink.figmol_wetlab_overlay.v1",
@@ -1057,6 +1111,7 @@ def build_figmol_wetlab_overlay(
             "fail_color": "#DC2626",
         },
         "residue_overlays": residue_overlays,
+        "mutation_warnings": mutation_warnings,
         "constructs": constructs,
     }
     # Strictly validate outgoing contract before returning or writing!

@@ -285,6 +285,16 @@ def install_mcp_config(
 
 
 def main() -> None:
+    import argparse
+
+    from assaylink._version import __version__
+
+    parser = argparse.ArgumentParser(
+        prog="assaylink-mcp",
+        description="AssayLink 9-tool local-first biophysical MCP stdio server (MIT, zero GPL).",
+    )
+    parser.add_argument("--version", action="version", version=f"assaylink-mcp {__version__}")
+    parser.parse_args()
     mcp = build_mcp_server()
     mcp.run(transport="stdio")
 

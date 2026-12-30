@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use AssayLink in academic or industrial research, please cite it as below."
 title: "AssayLink: Local-First Biophysical Curve Fitting & Dry-Wet Closed-Loop Workbench"
 version: "0.2.0"
+date-released: "2026-12-30"
 license: "MIT"
 authors:
   - family-names: "Yu"

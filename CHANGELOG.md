@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.0] - 2026-12-26
+## [0.2.0] - 2026-12-30
 
 ### Added
 - **SPR / BLI Mechanistic Model Auto-Selection (`kinetics.py`)**:
@@ -23,6 +23,18 @@
   - One-click air-gap-safe HTML5 report embedding publication-grade pure-vector SVGs across all loaded assays, unified QC audit ledger, methods text, and machine-readable JSON audit summary (`assaylink.biophysical_dossier.v1`) via CLI (`dossier-export`), HTTP (`/api/dossier/build`), Web UI, and 9th MCP tool (`export_biophysical_dossier`).
 - **Cross-Suite Interoperability & Workbench Upgrades**:
   - Full collision-free multi-plate `seqclone_plate_map_v2` ingestion (`Plate:Well` disambiguation), FigMOL drop-in **`assay_link.json`** sidecar export, backend refit APIs (`/api/spr/refit`, `/api/thermal/refit`, `/api/dose-response/refit`), demo-clearing tab synchronization, and stack-safe Web UI charting.
+
+### Hardened & Fixed
+- **Scientific & Statistical Robustness**:
+  - Fixed Biophysical Dossier missing/empty `qc_status` fallback so missing evidence normalizes to `"UNMEASURED"` and merges safely via `_severity_merge` (never defaulting to `"PASS"`).
+  - Replaced digit-concatenation mutation parsing in `bridge/handoff.py` with strict compound & Kabat/IMGT insertion-code regex parsing (`^(?P<wt>[A-Z])(?P<pos>\d+)(?P<ins>[a-z]?)(?P<mut>[A-Z*])$`), splitting `/`, `,`, `+` compounds cleanly, preserving `insertion_code`, and emitting structured `mutation_warnings` instead of fabricating residue numbers.
+  - Guarded all `lmfit` NLLS fits against singular/indefinite covariance matrices (`covar[i, i] < 0`), eliminating noisy `RuntimeWarning: invalid value encountered in sqrt` and preventing fabricated `top_ci95` intervals from numerically singular Jacobians.
+  - Marked extrapolated 4PL $\text{EC}_{50}/\text{IC}_{50}$ (outside tested concentration range) and scan-boundary-pinned nanoDSF $T_m$ as unidentifiable (`xc50_identifiable=False`, `tm_identifiable=False`) with conservative bounds and downstream overlay/dossier suppression.
+- **Bilingual Web UI**:
+  - Fixed the hardcoded Chinese `EMG肩峰` badge in SEC English mode (`SecPurityPanel.tsx`) to render `EMG Shoulder` when switched to `EN`.
+- **Cross-OS Compliance Gate & Release Pipeline**:
+  - Hardened `packaging/collect_third_party_notices.py` with full-text cryptographic SHA-256 verification of canonical FSF `GCC-exception-3.1` / `LGPL-2.1` / `LGPL-3.0` (+ LGPLv3-accompanied `GPL-3.0`) appendices, strict SPDX parenthesis/trailing-token validation, `License :: Other/Proprietary License` and `NO-LICENSE` denial, Linux `twine`/keyring dev exemptions, and cross-OS deterministic Section 2 Python notices.
+  - Added `.github/workflows/release.yml` for automated `v*` GitHub Releases (`.whl`, `.tar.gz`, `SHA256SUMS.txt`, clean-venv CLI/MCP wheel smoke test) with gated OIDC PyPI publishing (`vars.ENABLE_PYPI_PUBLISH == 'true'`).
 
 ## [0.1.0] - 2026-12-26
 

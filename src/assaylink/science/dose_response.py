@@ -12,11 +12,58 @@ Hardened statistical guarantees:
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any, Literal
 
 import lmfit
 import numpy as np
 from scipy import stats
+
+
+def _sanitize_lmfit_covariance(res: lmfit.minimizer.MinimizerResult) -> bool:
+    """Reject indefinite/singular covariance matrices from lmfit and suppress bogus stderr/CI propagation.
+
+    Returns True when a degenerate/negative-diagonal covariance matrix was detected and invalidated.
+    """
+    cov = getattr(res, "covar", None)
+    if cov is None:
+        return False
+    cov_arr = np.asarray(cov, dtype=float)
+    diag = np.diag(cov_arr) if cov_arr.ndim == 2 else np.array([], dtype=float)
+    invalid = (
+        (not bool(getattr(res, "errorbars", False)))
+        or cov_arr.ndim != 2
+        or cov_arr.shape[0] != cov_arr.shape[1]
+        or (not np.all(np.isfinite(cov_arr)))
+        or bool(np.any(diag < 0.0))
+    )
+    if invalid:
+        res.covar = None
+        res.errorbars = False
+        for par in res.params.values():
+            par.stderr = None
+            par.correl = None
+        return True
+    return False
+
+
+def _lmfit_minimize_safe(
+    residuals_fn: Any,
+    params: lmfit.Parameters,
+    *,
+    method: str,
+) -> tuple[lmfit.minimizer.MinimizerResult, bool]:
+    """Run lmfit.minimize while catching only lmfit's negative-diagonal covar sqrt warning and nulling singular covar."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"invalid value encountered in sqrt",
+            category=RuntimeWarning,
+            module=r"lmfit\.minimizer",
+        )
+        res = lmfit.minimize(residuals_fn, params, method=method)
+    cov_degenerate = _sanitize_lmfit_covariance(res)
+    return res, cov_degenerate
 
 
 def evaluate_4pl(
@@ -305,7 +352,7 @@ def _run_4pl_nlls(
     y: np.ndarray,
     resolved_mode: Literal["inhibition", "activation"],
     sample_id: str,
-) -> tuple[lmfit.minimizer.MinimizerResult, float, float, float, float, float, float, float]:
+) -> tuple[lmfit.minimizer.MinimizerResult, float, float, float, float, float, float, float, bool]:
     x_min, x_max = float(np.min(log_x)), float(np.max(log_x))
     y_min, y_max = float(np.min(y)), float(np.max(y))
     y_span = max(y_max - y_min, 1e-6)
@@ -328,6 +375,7 @@ def _run_4pl_nlls(
         return y - pred
 
     best_res: lmfit.minimizer.MinimizerResult | None = None
+    best_cov_degenerate = False
     for x0 in (x_mid, x_min + 0.3 * (x_max - x_min), x_min + 0.7 * (x_max - x_min)):
         for h0 in (1.0, 2.0):
             params = lmfit.Parameters()
@@ -335,9 +383,10 @@ def _run_4pl_nlls(
             params.add("hill", value=h0, min=0.1, max=8.0)
             params.add("bottom", value=y_min, min=bot_min, max=bot_max)
             params.add("span", value=y_span, min=0.0, max=span_max)
-            res = lmfit.minimize(_residuals, params, method="least_squares")
+            res, cov_deg = _lmfit_minimize_safe(_residuals, params, method="least_squares")
             if best_res is None or res.chisqr < best_res.chisqr:
                 best_res = res
+                best_cov_degenerate = cov_deg
 
     if best_res is None:
         raise RuntimeError(f"4PL optimizer failed for `{sample_id}`.")
@@ -348,9 +397,10 @@ def _run_4pl_nlls(
         and (p["span"].value > 1e-6)
     ):
         try:
-            pol = lmfit.minimize(_residuals, p.copy(), method="leastsq")
+            pol, pol_deg = _lmfit_minimize_safe(_residuals, p.copy(), method="leastsq")
             if pol.chisqr <= best_res.chisqr * 1.0001 and pol.params["span"].value >= 0.0:
                 best_res = pol
+                best_cov_degenerate = pol_deg
                 p = best_res.params
         except Exception:
             pass
@@ -364,6 +414,7 @@ def _run_4pl_nlls(
         bot_min,
         bot_max,
         span_max,
+        best_cov_degenerate,
     )
 
 
@@ -693,7 +744,7 @@ def fit_single_4pl(
 
     x_min, x_max = float(np.min(log_x)), float(np.max(log_x))
     observed_span = max(float(np.ptp(y)), 1e-9)
-    best_res, log10_xc50, hill_mag, bottom, span, bot_min, bot_max, span_max = _run_4pl_nlls(
+    best_res, log10_xc50, hill_mag, bottom, span, bot_min, bot_max, span_max, cov_degenerate = _run_4pl_nlls(
         log_x, y, resolved_mode, sample_id
     )
     p = best_res.params
@@ -704,7 +755,7 @@ def fit_single_4pl(
         trim_mask = c <= float(hook_info["peak_conc_nm"]) * 1.0001
         if int(np.sum(trim_mask)) >= 5 and len(np.unique(np.round(log_x[trim_mask], 6))) >= 4:
             try:
-                _, trim_lx, trim_h, trim_bot, trim_sp, _, _, _ = _run_4pl_nlls(
+                _, trim_lx, trim_h, trim_bot, trim_sp, _, _, _, _ = _run_4pl_nlls(
                     log_x[trim_mask], y[trim_mask], resolved_mode, sample_id
                 )
                 y_tr = y[trim_mask]
@@ -773,13 +824,20 @@ def fit_single_4pl(
     se_top: float | None = None
     cov = best_res.covar
     vnames = list(getattr(best_res, "var_names", []) or [])
-    if cov is not None and "bottom" in vnames and "span" in vnames:
+    cov_valid = (
+        (not cov_degenerate)
+        and cov is not None
+        and bool(getattr(best_res, "errorbars", False))
+        and np.all(np.isfinite(cov))
+        and bool(np.all(np.diag(cov) >= 0.0))
+    )
+    if cov_valid and "bottom" in vnames and "span" in vnames:
         ib = vnames.index("bottom")
         ispan = vnames.index("span")
-        if np.all(np.isfinite([cov[ib, ib], cov[ispan, ispan], cov[ib, ispan]])):
-            var_top = float(cov[ib, ib] + cov[ispan, ispan] + 2.0 * cov[ib, ispan])
-            se_top = math.sqrt(max(0.0, var_top))
-    if se_top is None and se_bot is not None and se_span is not None:
+        var_top = float(cov[ib, ib] + cov[ispan, ispan] + 2.0 * cov[ib, ispan])
+        if math.isfinite(var_top) and var_top >= 0.0:
+            se_top = math.sqrt(var_top)
+    if se_top is None and (not cov_degenerate) and se_bot is not None and se_span is not None:
         se_top = math.sqrt(se_bot**2 + se_span**2)
 
     xc50_ci: list[float | None] = (
@@ -814,7 +872,18 @@ def fit_single_4pl(
         bottom,
         xc50_nm,
     )
-    xc50_identifiable = bool(censoring["xc50_identifiable"])
+    censored_unident = bool(censoring["asymptote_unidentifiable"])
+    xc50_extrapolated = (not censored_unident) and ((log10_xc50 < x_min) or (log10_xc50 > x_max))
+    xc50_identifiable = (not censored_unident) and (not xc50_extrapolated)
+
+    lower_bound = censoring["xc50_nm_lower_bound"]
+    upper_bound = censoring["xc50_nm_upper_bound"]
+    if xc50_extrapolated:
+        if log10_xc50 > x_max:
+            lower_bound = _round_sig(float(10.0**x_max))
+        elif log10_xc50 < x_min:
+            upper_bound = _round_sig(float(10.0**x_min))
+
     reported_xc50_nm: float | None = xc50_nm if xc50_identifiable else None
     reported_xc50_ci: list[float | None] = xc50_ci if xc50_identifiable else [None, None]
     reported_pxc50: float | None = round(pxc50, 4) if xc50_identifiable else None
@@ -827,8 +896,9 @@ def fit_single_4pl(
         "xc50_nm": reported_xc50_nm,
         "xc50_ci95_nm": reported_xc50_ci,
         "xc50_identifiable": xc50_identifiable,
-        "xc50_nm_lower_bound": censoring["xc50_nm_lower_bound"],
-        "xc50_nm_upper_bound": censoring["xc50_nm_upper_bound"],
+        "xc50_extrapolated": xc50_extrapolated,
+        "xc50_nm_lower_bound": lower_bound,
+        "xc50_nm_upper_bound": upper_bound,
         "log10_xc50_nm": round(log10_xc50, 5),
         "pxc50": reported_pxc50,
         "hill_slope": round(hill_signed, 4),
@@ -840,6 +910,7 @@ def fit_single_4pl(
         "top_ci95": top_ci,
         "span": round(span, 5),
         "boundary_hits": bound_hits,
+        "covariance_degenerate": cov_degenerate,
         "hook_effect": hook_info,
         "censoring": censoring,
         "goodness_of_fit": {
@@ -852,9 +923,9 @@ def fit_single_4pl(
         "statistics": {
             "f_statistic": round(f_stat, 4),
             "p_value": p_value,
-            "q_value_bh": p_value if xc50_identifiable else 1.0,
-            "fdr_pass": (p_value < 0.05) if xc50_identifiable else False,
-            "fdr_evaluable": bool(xc50_identifiable),
+            "q_value_bh": p_value if (not censored_unident) else 1.0,
+            "fdr_pass": (p_value < 0.05) if (not censored_unident) else False,
+            "fdr_evaluable": not censored_unident,
             "lack_of_fit_evaluated": lof_info["evaluated"],
             "lack_of_fit_f": lof_info["lack_of_fit_f"],
             "lack_of_fit_p": lof_info["lack_of_fit_p"],
@@ -893,9 +964,10 @@ def _assign_4pl_qc(curve: dict[str, Any], fdr_alpha: float) -> None:
     hook = curve.get("hook_effect") or {}
     censoring = curve.get("censoring") or {}
     n_censored = int(censoring.get("n_censored") or 0)
-    xc50_ident = bool(curve.get("xc50_identifiable", True))
+    censored_unident = bool(censoring.get("asymptote_unidentifiable", False))
+    xc50_extrap = bool(curve.get("xc50_extrapolated", False))
 
-    fdr_eval = bool(st.get("fdr_evaluable", True)) and xc50_ident
+    fdr_eval = bool(st.get("fdr_evaluable", True)) and (not censored_unident)
     st["fdr_evaluable"] = fdr_eval
     fdr_ok = fdr_eval and (q_val < fdr_alpha) and (span >= max(3.0 * rmsd, 1e-6))
     st["fdr_pass"] = fdr_ok
@@ -915,7 +987,7 @@ def _assign_4pl_qc(curve: dict[str, Any], fdr_alpha: float) -> None:
                 ),
             }
         )
-    if not xc50_ident:
+    if censored_unident:
         lb = curve.get("xc50_nm_lower_bound")
         ub = curve.get("xc50_nm_upper_bound")
         bound_desc = (
@@ -959,7 +1031,9 @@ def _assign_4pl_qc(curve: dict[str, Any], fdr_alpha: float) -> None:
 
     if not fdr_ok:
         st["lack_of_fit_significant"] = False
-        if xc50_ident:
+        if not censored_unident:
+            curve["xc50_nm_lower_bound"] = None
+            curve["xc50_nm_upper_bound"] = None
             qc_alarms.append(
                 {
                     "code": "FDR_NOT_SIGNIFICANT",
@@ -977,6 +1051,27 @@ def _assign_4pl_qc(curve: dict[str, Any], fdr_alpha: float) -> None:
         curve["qc_status"] = "FAIL"
         curve["qc_alarms"] = qc_alarms
         return
+
+    if xc50_extrap:
+        lb = curve.get("xc50_nm_lower_bound")
+        ub = curve.get("xc50_nm_upper_bound")
+        bound_desc = (
+            f"{curve['metric_name']} >= {lb:.3g} nM"
+            if lb is not None
+            else (f"{curve['metric_name']} <= {ub:.3g} nM" if ub is not None else "outside tested dose span")
+        )
+        qc_alarms.append(
+            {
+                "code": "XC50_EXTRAPOLATED_UNIDENTIFIABLE",
+                "severity": "FAIL",
+                "metric": f"Extrapolated beyond [{10**x_min:.3g}, {10**x_max:.3g}] nM ({bound_desc})",
+                "threshold": "EC50/IC50 must lie within tested concentration range",
+                "message": (
+                    f"Fitted {curve['metric_name']} lies outside the tested concentration range; "
+                    f"point estimate and 95% CI are suppressed ({bound_desc}). Extend the dilution series."
+                ),
+            }
+        )
 
     if st.get("lack_of_fit_significant"):
         qc_alarms.append(
@@ -1002,7 +1097,17 @@ def _assign_4pl_qc(curve: dict[str, Any], fdr_alpha: float) -> None:
                 "message": "4PL optimizer hit parameter bound(s); symmetric covariance CIs are suppressed for pinned parameters.",
             }
         )
-    if (lx < x_min + 0.35) or (lx > x_max - 0.35):
+    elif curve.get("covariance_degenerate"):
+        qc_alarms.append(
+            {
+                "code": "COVARIANCE_SINGULAR",
+                "severity": "WARN",
+                "metric": "Singular or indefinite NLLS covariance matrix",
+                "threshold": "Positive-definite covariance diagonal",
+                "message": "4PL Jacobian covariance is numerically singular/indefinite; symmetric 95% CIs are suppressed.",
+            }
+        )
+    if (not xc50_extrap) and ((lx < x_min + 0.35) or (lx > x_max - 0.35)):
         xc_disp = curve["xc50_nm"] if curve["xc50_nm"] is not None else censoring.get("unconstrained_fit_xc50_nm")
         xc_str = f"{float(xc_disp):.3g} nM" if xc_disp is not None else "censored"
         qc_alarms.append(

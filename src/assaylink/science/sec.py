@@ -19,6 +19,7 @@ Capabilities:
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any, Literal
 
 import lmfit
@@ -362,7 +363,14 @@ def _fit_parametric_components(
         return y_fit - _eval_sum(p, x_fit)
 
     try:
-        res = lmfit.minimize(_residuals, params, method="least_squares", max_nfev=min(750, 140 * k_comp + 220))
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r"invalid value encountered in sqrt",
+                category=RuntimeWarning,
+                module=r"lmfit\.minimizer",
+            )
+            res = lmfit.minimize(_residuals, params, method="least_squares", max_nfev=min(750, 140 * k_comp + 220))
     except Exception:
         return None
 

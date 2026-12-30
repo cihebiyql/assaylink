@@ -20,11 +20,46 @@ Model Selection & Industrial QC:
 from __future__ import annotations
 
 import math
+import warnings
 from typing import Any, Literal
 
 import lmfit
 import numpy as np
 from scipy import special, stats
+
+
+def _lmfit_minimize_safe(
+    residuals_fn: Any,
+    params: lmfit.Parameters,
+    *,
+    method: str,
+    max_nfev: int | None = None,
+) -> lmfit.minimizer.MinimizerResult:
+    """Run lmfit.minimize and invalidate indefinite/singular covariance matrices cleanly."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message=r"invalid value encountered in sqrt",
+            category=RuntimeWarning,
+            module=r"lmfit\.minimizer",
+        )
+        res = lmfit.minimize(residuals_fn, params, method=method, max_nfev=max_nfev)
+    cov = getattr(res, "covar", None)
+    if cov is not None:
+        cov_arr = np.asarray(cov, dtype=float)
+        if (
+            (not bool(getattr(res, "errorbars", False)))
+            or cov_arr.ndim != 2
+            or cov_arr.shape[0] != cov_arr.shape[1]
+            or (not np.all(np.isfinite(cov_arr)))
+            or bool(np.any(np.diag(cov_arr) < 0.0))
+        ):
+            res.covar = None
+            res.errorbars = False
+            for par in res.params.values():
+                par.stderr = None
+                par.correl = None
+    return res
 
 
 def _compute_info_criteria_raw(ss_res: float, n_points: int, n_fit_params: int) -> dict[str, float]:
@@ -402,7 +437,7 @@ def _compute_local_rmax_diagnostic(
         vp_params.add("log10_kon", value=float(np.clip(lkon_1to1, 1.5, 8.5)), min=1.0, max=9.0)
         vp_params.add("log10_koff", value=float(np.clip(lkoff_1to1, -6.5, 0.5)), min=-7.0, max=1.0)
         try:
-            vp_res = lmfit.minimize(_vp_residuals, vp_params, method="least_squares")
+            vp_res = _lmfit_minimize_safe(_vp_residuals, vp_params, method="least_squares")
             k_on = 10.0 ** float(vp_res.params["log10_kon"].value)
             k_off = 10.0 ** float(vp_res.params["log10_koff"].value)
         except Exception:
@@ -447,7 +482,7 @@ def _compute_local_rmax_diagnostic(
             p1.add("rmax_loc", value=r_global, min=1e-4, max=r_global * 10.0 + 10.0)
             converged_loc = False
             try:
-                r1 = lmfit.minimize(
+                r1 = _lmfit_minimize_safe(
                     lambda pr, _t=t_fit, _y=y_fit, _c=c_nm * 1e-9: _y - simulate_mtl_1to1(_t, _c, kon, koff, float(pr["rmax_loc"].value), kt, t_assoc, t_diss),
                     p1,
                     method="least_squares",
@@ -537,7 +572,7 @@ def _fit_mtl_model(
         params.add("log10_koff", value=float(np.clip(s_koff, -6.5, 0.5)), min=-7.0, max=1.0)
         params.add("rmax", value=max(1e-3, float(s_rm)), min=1e-4, max=1e5)
         params.add("log10_da", value=float(np.clip(s_lda, -2.0, 2.5)), min=-2.5, max=3.0)
-        res = lmfit.minimize(_lm_res, params, method="least_squares", max_nfev=200)
+        res = _lmfit_minimize_safe(_lm_res, params, method="least_squares", max_nfev=200)
         if best_res is None or res.chisqr < best_res.chisqr:
             best_res = res
 
@@ -557,7 +592,7 @@ def _fit_mtl_model(
     rmsd = math.sqrt(ss_res / max(1, n_points))
 
     covar = best_res.covar
-    if covar is None or covar.shape != (4, 4) or not np.all(np.isfinite(covar)):
+    if covar is None or covar.shape != (4, 4) or not np.all(np.isfinite(covar)) or np.any(np.diag(covar) < 0.0):
         covar = _numerical_covariance(_res_vec, np.array([lkon, lkoff, rmax, lda], dtype=float), red_chi2)
 
     k_on = 10.0**lkon
@@ -698,7 +733,7 @@ def _fit_two_state_model(
         params.add("log10_ka2", value=float(np.clip(s_ka2, -5.5, 0.2)), min=-6.0, max=0.5)
         params.add("log10_kd2", value=float(np.clip(s_kd2, -5.5, 0.2)), min=-6.0, max=0.5)
         params.add("rmax", value=max(1e-3, float(s_rm)), min=1e-4, max=1e5)
-        res = lmfit.minimize(_lm_res, params, method="least_squares", max_nfev=220)
+        res = _lmfit_minimize_safe(_lm_res, params, method="least_squares", max_nfev=220)
         if best_res is None or res.chisqr < best_res.chisqr:
             best_res = res
 
@@ -719,7 +754,7 @@ def _fit_two_state_model(
     rmsd = math.sqrt(ss_res / max(1, n_points))
 
     covar = best_res.covar
-    if covar is None or covar.shape != (5, 5) or not np.all(np.isfinite(covar)):
+    if covar is None or covar.shape != (5, 5) or not np.all(np.isfinite(covar)) or np.any(np.diag(covar) < 0.0):
         covar = _numerical_covariance(_res_vec, np.array([lka1, lkd1, lka2, lkd2, rmax], dtype=float), red_chi2)
 
     ka1 = 10.0**lka1
@@ -910,7 +945,7 @@ def fit_spr_kinetics(
         params.add("log10_kon", value=float(np.clip(s_kon, 1.5, 8.5)), min=1.0, max=9.0)
         params.add("log10_koff", value=float(np.clip(s_koff, -6.5, 0.5)), min=-7.0, max=1.0)
         params.add("rmax", value=max(1e-3, float(s_rmax)), min=1e-4, max=1e5)
-        res = lmfit.minimize(_lmfit_residuals, params, method="least_squares")
+        res = _lmfit_minimize_safe(_lmfit_residuals, params, method="least_squares")
         if best_res is None or res.chisqr < best_res.chisqr:
             best_res = res
 
@@ -922,7 +957,7 @@ def fit_spr_kinetics(
     rmax = float(p_opt["rmax"].value)
     if (1.05 < lkon < 8.95) and (-6.95 < lkoff < 0.95) and (rmax > 5e-4):
         try:
-            polish = lmfit.minimize(_lmfit_residuals, p_opt.copy(), method="leastsq")
+            polish = _lmfit_minimize_safe(_lmfit_residuals, p_opt.copy(), method="leastsq")
             if polish.chisqr <= best_res.chisqr * 1.0001:
                 best_res = polish
                 p_opt = best_res.params
@@ -949,7 +984,7 @@ def fit_spr_kinetics(
     rmsd_1to1 = math.sqrt(ss_res_1to1 / max(1, n_points))
 
     covar = best_res.covar
-    if covar is None or covar.shape != (3, 3) or not np.all(np.isfinite(covar)):
+    if covar is None or covar.shape != (3, 3) or not np.all(np.isfinite(covar)) or np.any(np.diag(covar) < 0.0):
         covar = _numerical_covariance(_residuals_vec, np.array([lkon, lkoff, rmax], dtype=float), red_chi2_1to1)
 
     t_crit = float(stats.t.ppf(0.975, dof_1to1))

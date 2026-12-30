@@ -3,7 +3,9 @@
 - **Package**: `assaylink` v0.2.0 (MIT License, zero GPL, local-first)
 - **Project Showcase (GitHub Pages)**: `https://cihebiyql.github.io/assaylink/` (static interactive showcase; full biophysical computation runs locally on `http://127.0.0.1`)
 - **Repository**: `https://github.com/cihebiyql/assaylink` (`main` branch, v0.2.0)
-- **Installation**: Install from source (`git clone https://github.com/cihebiyql/assaylink.git`, then `pip install -e ".[dev]"`). `assaylink` is not yet published on PyPI (HTTP 404); do not run `pip install assaylink`.
+- **Official Release (`v0.2.0`)**: `https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0` (prebuilt `.whl`, `.tar.gz`, and `SHA256SUMS.txt`)
+- **Installation**: Install from the official GitHub Release `v0.2.0` wheel (`pip install https://github.com/cihebiyql/assaylink/releases/download/v0.2.0/assaylink-0.2.0-py3-none-any.whl`) or from source (`git clone https://github.com/cihebiyql/assaylink.git`, then `pip install -e ".[dev]"`). `assaylink` is not yet published on PyPI (HTTP 404); do not run `pip install assaylink`.
+- **Unified Suite Portal**: `https://bio.xueguo.us/`
 - **Sister Suites (Open-Source Protein Design Matrix)**:
   - **FigMOL** (3D structure, interactions & triage): `https://cihebiyql.github.io/figmol/` | `https://github.com/cihebiyql/figmol`
   - **SeqClone** (MSA, antibody numbering & 96/384 batch cloning): `https://cihebiyql.github.io/seqclone/` | `https://github.com/cihebiyql/seqclone`

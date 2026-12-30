@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from assaylink._version import __version__
-from assaylink.bridge.handoff import render_methods_txt
+from assaylink.bridge.handoff import _severity_merge, render_methods_txt
 from assaylink.compiler.svg_plots import (
     render_calibration_svg,
     render_dose_response_svg,
@@ -64,8 +64,13 @@ def _norm_alarm(modality: str, al: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def _normalize_qc_status(status: Any) -> str:
+    st = str(status or "").strip().upper()
+    return st if st in ("PASS", "WARN", "FAIL") else "UNMEASURED"
+
+
 def _badge_html(status: str) -> str:
-    st = str(status or "UNMEASURED").upper()
+    st = _normalize_qc_status(status)
     cls = {
         "PASS": "pill pill-pass",
         "WARN": "pill pill-warn",
@@ -233,14 +238,15 @@ def build_biophysical_dossier(
     statuses: list[str] = []
 
     if focus_spr:
-        statuses.append(str(focus_spr.get("qc_status") or "PASS"))
+        spr_qc = _normalize_qc_status(focus_spr.get("qc_status"))
+        statuses.append(spr_qc)
         p = focus_spr["parameters"]
         g = focus_spr["goodness_of_fit"]
         modalities_audit["spr_bli"] = {
             "sample_id": focus_spr["sample_id"],
             "selected_model": focus_spr.get("selected_model"),
             "recommended_model": focus_spr.get("recommended_model"),
-            "qc_status": focus_spr["qc_status"],
+            "qc_status": spr_qc,
             "k_off_identifiable": bool(p.get("k_off_identifiable", True)),
             "k_off_status": p.get("k_off_status"),
             "censor_reason": p.get("censor_reason"),
@@ -267,13 +273,16 @@ def build_biophysical_dossier(
         unmeasured_modalities.append("spr_bli")
 
     if focus_dsf and thermal_fit:
-        statuses.append(str(focus_dsf.get("qc_status") or "PASS"))
+        dsf_qc = _normalize_qc_status(focus_dsf.get("qc_status"))
+        statuses.append(dsf_qc)
+        tm_ident = bool(focus_dsf.get("tm_identifiable", True))
         modalities_audit["nanodsf_thermal"] = {
             "sample_id": focus_dsf["sample_id"],
             "selected_model": focus_dsf.get("selected_model"),
-            "qc_status": focus_dsf["qc_status"],
-            "tm_c": focus_dsf.get("tm_c"),
-            "tm_ci95_c": focus_dsf.get("tm_ci95_c"),
+            "qc_status": dsf_qc,
+            "tm_identifiable": tm_ident,
+            "tm_c": focus_dsf.get("tm_c") if tm_ident else None,
+            "tm_ci95_c": focus_dsf.get("tm_ci95_c") if tm_ident else [None, None],
             "tm2_c": focus_dsf.get("tm2_c"),
             "tm2_ci95_c": focus_dsf.get("tm2_ci95_c"),
             "t_onset_c": focus_dsf.get("t_onset_c"),
@@ -295,7 +304,8 @@ def build_biophysical_dossier(
         unmeasured_modalities.append("nanodsf_thermal")
 
     if focus_elisa and dose_response_fit:
-        statuses.append(str(focus_elisa.get("qc_status") or "PASS"))
+        elisa_qc = _normalize_qc_status(focus_elisa.get("qc_status"))
+        statuses.append(elisa_qc)
         st = focus_elisa.get("statistics") or {}
         hk = focus_elisa.get("hook_effect") or {}
         xc50_ident = bool(focus_elisa.get("xc50_identifiable", True)) and focus_elisa.get("xc50_nm") is not None
@@ -303,7 +313,8 @@ def build_biophysical_dossier(
             "sample_id": focus_elisa["sample_id"],
             "mode": focus_elisa.get("mode"),
             "metric_name": focus_elisa.get("metric_name"),
-            "qc_status": focus_elisa["qc_status"],
+            "qc_status": elisa_qc,
+            "fdr_evaluable": bool(st.get("fdr_evaluable", True)),
             "fdr_pass": bool(st.get("fdr_pass", False)),
             "q_value_bh": st.get("q_value_bh"),
             "xc50_identifiable": xc50_ident,
@@ -330,14 +341,15 @@ def build_biophysical_dossier(
         unmeasured_modalities.append("elisa_4pl")
 
     if focus_sec and sec_fit:
-        statuses.append(str(focus_sec.get("qc_status") or "PASS"))
+        sec_qc = _normalize_qc_status(focus_sec.get("qc_status"))
+        statuses.append(sec_qc)
         sm = focus_sec["summary"]
         dc = focus_sec.get("deconvolution") or {}
         modalities_audit["sec_hplc"] = {
             "sample_id": focus_sec["sample_id"],
             "integration_method": focus_sec.get("integration_method"),
             "baseline_mode": focus_sec.get("baseline_mode"),
-            "qc_status": focus_sec["qc_status"],
+            "qc_status": sec_qc,
             "monomer_pct": sm.get("monomer_pct"),
             "hmw_pct": sm.get("hmw_pct"),
             "lmw_pct": sm.get("lmw_pct"),
@@ -381,7 +393,7 @@ def build_biophysical_dossier(
                 )
             )
 
-    overall_qc = "FAIL" if "FAIL" in statuses else ("WARN" if "WARN" in statuses else "PASS")
+    overall_qc = _severity_merge(statuses)
     methods_text = render_methods_txt(
         overlay
         if (overlay and "dry_wet_calibration" in modalities_audit)
@@ -422,7 +434,10 @@ def build_biophysical_dossier(
 
     if "nanodsf_thermal" in modalities_audit:
         th = modalities_audit["nanodsf_thermal"]
-        tm_v = f"{_fmt_fixed(th.get('tm_c'), 2)} °C" + (f" / {_fmt_fixed(th.get('tm2_c'), 2)} °C" if th.get("tm2_c") is not None else "")
+        if not th.get("tm_identifiable", True) or th.get("tm_c") is None:
+            tm_v = "Unidentifiable"
+        else:
+            tm_v = f"{_fmt_fixed(th.get('tm_c'), 2)} °C" + (f" / {_fmt_fixed(th.get('tm2_c'), 2)} °C" if th.get("tm2_c") is not None else "")
         sub_t = f"T_onset {_fmt_fixed(th.get('t_onset_c'), 1)}°C" + (f" · T_agg {_fmt_fixed(th.get('t_agg_c'), 1)}°C" if th.get("t_agg_c") is not None else "")
         kpi_cards.append(("nanoDSF T_m", tm_v, sub_t))
     else:
@@ -430,7 +445,8 @@ def build_biophysical_dossier(
 
     if "elisa_4pl" in modalities_audit:
         el = modalities_audit["elisa_4pl"]
-        if not el.get("xc50_identifiable", True):
+        fdr_eval_el = bool(el.get("fdr_evaluable", True))
+        if (not fdr_eval_el) or (el["fdr_pass"] and not el.get("xc50_identifiable", True)):
             pot_v = (
                 f"≥ {_fmt_num(el.get('xc50_nm_lower_bound'))} nM*"
                 if el.get("xc50_nm_lower_bound") is not None
