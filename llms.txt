@@ -1,0 +1,39 @@
+# AssayLink — Machine-Readable Agent, CLI & HTTP Summary
+
+- **Package**: `assaylink` v0.2.0 (MIT License, zero GPL, local-first)
+- **Project Showcase (GitHub Pages)**: `https://cihebiyql.github.io/assaylink/` (static interactive showcase; full biophysical computation runs locally on `http://127.0.0.1`)
+- **Repository**: `https://github.com/cihebiyql/assaylink` (`main` branch, v0.2.0)
+- **Official Release (`v0.2.0`)**: `https://github.com/cihebiyql/assaylink/releases/tag/v0.2.0` (prebuilt `.whl`, `.tar.gz`, and `SHA256SUMS.txt`)
+- **Installation**: Install from the official GitHub Release `v0.2.0` wheel (`pip install https://github.com/cihebiyql/assaylink/releases/download/v0.2.0/assaylink-0.2.0-py3-none-any.whl`) or from source (`git clone https://github.com/cihebiyql/assaylink.git`, then `pip install -e ".[dev]"`). `assaylink` is not yet published on PyPI (HTTP 404); do not run `pip install assaylink`.
+- **Unified Suite Portal**: `https://bio.xueguo.us/`
+- **Sister Suites (Open-Source Protein Design Matrix)**:
+  - **FigMOL** (3D structure, interactions & triage): `https://cihebiyql.github.io/figmol/` | `https://github.com/cihebiyql/figmol`
+  - **SeqClone** (MSA, antibody numbering & 96/384 batch cloning): `https://cihebiyql.github.io/seqclone/` | `https://github.com/cihebiyql/seqclone`
+  - **FigDock** (molecular docking & virtual screening): `https://cihebiyql.github.io/figdock/` | `https://github.com/cihebiyql/figdock`
+  - **AssayLink** (biophysical wet-lab curve fitting & dry-wet closed-loop bridge): `https://cihebiyql.github.io/assaylink/` | `https://github.com/cihebiyql/assaylink`
+
+## Core Scientific Capabilities
+- **SPR / BLI Global Kinetics (`assaylink.science.kinetics`)**: Clean-room `SciPy`/`lmfit` shared-Rmax nonlinear least squares across 1:1 Langmuir, Mass-Transport-Limited (MTL, exact closed-form Lambert-W / dimensionless Damkohler number Da), and Two-State Conformational Change models with AICc / BIC parsimony auto-selection, 95% CIs, R^2, reduced chi-squared, 5% flat-dissociation censoring, active-model local-Rmax dispersion (>1.25x), surface overload, and baseline drift QC gates.
+- **nanoDSF / DSF Thermal Stability (`assaylink.science.thermal`)**: F350/F330 Savitzky-Golay smoothing and dR/dT peak extraction, single- vs dual-domain (Fab + Fc, Tm1/Tm2) two-state Boltzmann AICc auto-selection, optional backreflection/turbidity T_agg onset, and colloidal stability margin (T_agg - Tm1) QC alarms.
+- **ELISA / Cell Viability 4PL (`assaylink.science.dose_response`)**: Clean-room 4PL regression (IC50/EC50, Hill slope, Top/Bottom, 95% CIs) with nested F-test, Benjamini-Hochberg FDR control, replicate Lack-of-Fit vs Pure-Error F-test, and high-dose Hook / Prozone effect detection with trimmed sensitivity refitting.
+- **SEC-HPLC / SEC-MALS Purity (`assaylink.science.sec`)**: Sampling-density-invariant AsLS or linear baseline correction, overflow-free `erfcx` Exponentially Modified Gaussian (EMG) and Gaussian multi-peak deconvolution with -d^2y/dx^2 unresolved HMW shoulder discovery, HMW / Monomer / LMW purity percentages, USP tailing factor T_f, theoretical plates N, and adjacent-peak resolution R_s.
+- **Single-File Biophysical Dossier (`assaylink.compiler.dossier`)**: Self-contained air-gap-safe HTML5 report embedding pure-vector SVGs across all loaded assays, unified QC audit ledger, methods text, and machine-readable JSON audit payload (`assaylink.biophysical_dossier.v1`).
+- **Dry-Wet Bridge (`assaylink.bridge.handoff`)**: Collision-free `seqclone_plate_map_v1` and multi-plate `seqclone_plate_map_v2` ingestion exporting `assaylink.figmol_wetlab_overlay.v1`, FigMOL drop-in `assay_link.json` sidecar, predicted-vs-measured calibration scatter SVG, formula-safe summary CSV, and reproducible `methods.txt`.
+
+## Entrypoints & Exact Surface Inventory
+- **CLI (`assaylink`) — 10 executable leaf commands** (8 top-level + 2 under `mcp`):
+  - Top-level (8): `version`, `open`, `fit-spr`, `fit-dsf`, `fit-elisa`, `fit-sec`, `dossier-export`, `bridge-export`
+  - Group `mcp` (2): `mcp serve`, `mcp install`
+- **MCP Server (`assaylink-mcp`) — 9 stdio tools**:
+  - `list_assay_samples`, `fit_spr_kinetics`, `fit_nanodsf_thermal`, `fit_elisa_4pl`, `integrate_sec_chromatogram`, `import_seqclone_plate_map`, `export_figmol_wetlab_overlay`, `export_assay_svg`, `export_biophysical_dossier`
+- **Local Web Workbench (`assaylink open`, strictly `127.0.0.1`) — 21 FastAPI `APIRoute`s + 1 static `Mount` (`/assets`)**:
+  - Public / static routes (5, no `X-AssayLink-Token` required): `GET /`, `GET /api/health`, `GET /robots.txt`, `GET /sitemap.xml`, `GET /llms.txt`
+  - Token-protected API routes (16, constant-time `X-AssayLink-Token` required): `GET /api/catalog`, `POST /api/session/reset`, `GET /api/sample/{sample_name}`, `POST /api/spr/fit`, `POST /api/spr/refit`, `POST /api/thermal/fit`, `POST /api/thermal/refit`, `POST /api/dose-response/fit`, `POST /api/dose-response/refit`, `POST /api/sec/fit`, `POST /api/sec/refit`, `POST /api/upload`, `POST /api/bridge/plate-map`, `POST /api/bridge/package`, `POST /api/export/svg`, `POST /api/dossier/build`
+  - Static asset mount (1): `/assets`
+- **Bundled Synthetic Datasets (`src/assaylink/samples/`) — 10 MIT-licensed synthetic files**:
+  - `sample_spr_binder_good.csv`, `sample_spr_flat_dissociation_trap.csv`, `sample_spr_mtl_transport.csv`, `sample_nanodsf_variants.csv`, `sample_nanodsf_mab_dual_tm_tagg.csv`, `sample_elisa_4pl_plate.csv`, `sample_elisa_hook_effect.csv`, `sample_sec_monomer_batch.csv`, `sample_sec_emg_shoulder.csv`, `sample_seqclone_plate_map.json`
+
+## Legal Formats & Privacy Boundary
+- **Supported Inputs**: CSV, TSV, TXT, macro-free XLSX (ZIP-bomb & macro guarded), Allotrope Simple Model (ASM) JSON, `seqclone_plate_map_v1` / `seqclone_plate_map_v2` JSON.
+- **Rejected Proprietary / Macro Containers (`FORMAT-NO-REVERSE-ENG`)**: `.blr`, `.res`, `.bfr`, `.fdr`, `.xps`, `.xlsm`.
+- **Local-First Privacy**: Zero outbound network calls in `src/assaylink/` and `web/src/`; binds strictly to `127.0.0.1`; supports air-gapped `--offline` (`ASSAYLINK_OFFLINE=1`) mode.
