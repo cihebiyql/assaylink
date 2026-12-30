@@ -275,20 +275,27 @@ def build_biophysical_dossier(
     if focus_dsf and thermal_fit:
         dsf_qc = _normalize_qc_status(focus_dsf.get("qc_status"))
         statuses.append(dsf_qc)
-        tm_ident = bool(focus_dsf.get("tm_identifiable", True))
+        tm_ident = bool(focus_dsf.get("tm_identifiable", True)) and focus_dsf.get("tm_c") is not None
+        raw_tm2_ident = focus_dsf.get("tm2_identifiable")
+        tm2_ident = tm_ident and (raw_tm2_ident is not False) and focus_dsf.get("tm2_c") is not None
         modalities_audit["nanodsf_thermal"] = {
             "sample_id": focus_dsf["sample_id"],
             "selected_model": focus_dsf.get("selected_model"),
             "qc_status": dsf_qc,
             "tm_identifiable": tm_ident,
+            "tm2_identifiable": (bool(raw_tm2_ident) if raw_tm2_ident is not None else None),
             "tm_c": focus_dsf.get("tm_c") if tm_ident else None,
             "tm_ci95_c": focus_dsf.get("tm_ci95_c") if tm_ident else [None, None],
-            "tm2_c": focus_dsf.get("tm2_c"),
-            "tm2_ci95_c": focus_dsf.get("tm2_ci95_c"),
-            "t_onset_c": focus_dsf.get("t_onset_c"),
+            "tm2_c": focus_dsf.get("tm2_c") if tm2_ident else None,
+            "tm2_ci95_c": (
+                focus_dsf.get("tm2_ci95_c")
+                if tm2_ident
+                else ([None, None] if focus_dsf.get("tm2_c") is not None else None)
+            ),
+            "t_onset_c": focus_dsf.get("t_onset_c") if tm_ident else None,
             "t_agg_c": focus_dsf.get("t_agg_c"),
-            "colloidal_stability_margin_c": focus_dsf.get("colloidal_stability_margin_c"),
-            "delta_tm_c": focus_dsf.get("delta_tm_c"),
+            "colloidal_stability_margin_c": focus_dsf.get("colloidal_stability_margin_c") if tm_ident else None,
+            "delta_tm_c": focus_dsf.get("delta_tm_c") if tm_ident else None,
             "r_squared": (focus_dsf.get("goodness_of_fit") or {}).get("r_squared"),
         }
         for al in focus_dsf.get("qc_alarms") or []:
@@ -436,9 +443,20 @@ def build_biophysical_dossier(
         th = modalities_audit["nanodsf_thermal"]
         if not th.get("tm_identifiable", True) or th.get("tm_c") is None:
             tm_v = "Unidentifiable"
+            sub_t = (
+                f"T_agg {_fmt_fixed(th.get('t_agg_c'), 1)}°C"
+                if th.get("t_agg_c") is not None
+                else "Transition outside scan window"
+            )
         else:
-            tm_v = f"{_fmt_fixed(th.get('tm_c'), 2)} °C" + (f" / {_fmt_fixed(th.get('tm2_c'), 2)} °C" if th.get("tm2_c") is not None else "")
-        sub_t = f"T_onset {_fmt_fixed(th.get('t_onset_c'), 1)}°C" + (f" · T_agg {_fmt_fixed(th.get('t_agg_c'), 1)}°C" if th.get("t_agg_c") is not None else "")
+            tm2_ok = th.get("tm2_c") is not None and (th.get("tm2_identifiable") is not False)
+            tm_v = f"{_fmt_fixed(th.get('tm_c'), 2)} °C" + (f" / {_fmt_fixed(th.get('tm2_c'), 2)} °C" if tm2_ok else "")
+            sub_parts: list[str] = []
+            if th.get("t_onset_c") is not None:
+                sub_parts.append(f"T_onset {_fmt_fixed(th.get('t_onset_c'), 1)}°C")
+            if th.get("t_agg_c") is not None:
+                sub_parts.append(f"T_agg {_fmt_fixed(th.get('t_agg_c'), 1)}°C")
+            sub_t = " · ".join(sub_parts) if sub_parts else "nanoDSF Boltzmann fit"
         kpi_cards.append(("nanoDSF T_m", tm_v, sub_t))
     else:
         kpi_cards.append(("nanoDSF T_m", "UNMEASURED", "No matching thermal trace"))

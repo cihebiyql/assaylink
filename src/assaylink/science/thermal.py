@@ -410,6 +410,7 @@ def _fit_dual_domain_candidate(
         "converged": converged,
         "boundary_hits": bound_hits,
         "tm1_bound": tm1_bound,
+        "tm2_bound": tm2_bound,
         "k1_bound": k1_bound,
         "cov": cov,
         "var_names": vnames,
@@ -678,13 +679,21 @@ def fit_single_thermal_curve(
 
     transition_snr = delta_signal / max(rmsd, 1e-9)
 
-    tm_at_scan_edge = bool(dual_fit["tm1_bound"]) if (use_dual and dual_fit is not None) else (
+    tm1_at_scan_edge = bool(dual_fit["tm1_bound"]) if (use_dual and dual_fit is not None) else (
         (tm <= t_min + 1.05) or (tm >= t_max - 1.05)
     )
-    tm_identifiable = (not tm_at_scan_edge) and (transition_snr >= 4.0)
+    tm2_at_scan_edge = bool(dual_fit["tm2_bound"]) if (use_dual and dual_fit is not None) else False
+    tm_at_scan_edge = tm1_at_scan_edge or tm2_at_scan_edge
+    tm_identifiable = (not tm1_at_scan_edge) and (transition_snr >= 4.0)
+    tm2_identifiable: bool | None = (
+        ((not tm2_at_scan_edge) and (transition_snr >= 4.0)) if (use_dual and tm2_c is not None) else None
+    )
     if not tm_identifiable:
         tm_ci = [None, None]
         t_onset_ci = [None, None]
+        colloidal_margin_c = None
+    if tm2_identifiable is False:
+        tm2_ci95 = [None, None]
 
     # --- 4. Thermal & Colloidal QC Alarms ---
     qc_alarms: list[dict[str, Any]] = []
@@ -699,15 +708,27 @@ def fit_single_thermal_curve(
             }
         )
     if tm_at_scan_edge:
+        pinned_labels = [
+            lbl
+            for lbl, hit in (
+                ("T_m1" if use_dual else "T_m", tm1_at_scan_edge),
+                ("T_m2", tm2_at_scan_edge),
+            )
+            if hit
+        ]
+        pinned_str = "/".join(pinned_labels)
+        fit_vals_str = (
+            f"T_m1={tm:.2f} °C, T_m2={tm2_c:.2f} °C" if (use_dual and tm2_c is not None) else f"T_m={tm:.2f} °C"
+        )
         qc_alarms.append(
             {
                 "code": "TM_EXTRAPOLATED_UNIDENTIFIABLE",
                 "severity": "FAIL",
-                "metric": f"T_m pinned at scan limit [{t_min:.1f}, {t_max:.1f}] °C (fit={tm:.2f} °C)",
+                "metric": f"{pinned_str} pinned at scan limit [{t_min:.1f}, {t_max:.1f}] °C ({fit_vals_str})",
                 "threshold": "Interior T_m strictly inside thermal scan window",
                 "message": (
-                    "Fitted T_m is pinned at the temperature scan boundary; unfolding transition lies outside "
-                    "the measured window and point T_m / 95% CI cannot be reliably identified."
+                    f"Fitted {pinned_str} is pinned at the temperature scan boundary; unfolding transition lies outside "
+                    "the measured window and the boundary-pinned point estimate / 95% CI cannot be reliably identified."
                 ),
             }
         )
@@ -844,6 +865,7 @@ def fit_single_thermal_curve(
         "well": well,
         "selected_model": selected_model,
         "tm_identifiable": tm_identifiable,
+        "tm2_identifiable": tm2_identifiable,
         "tm_c": round(tm, 3),
         "tm_ci95_c": tm_ci,
         "tm2_c": tm2_c,
@@ -932,9 +954,15 @@ def fit_nanodsf_batch(
         wt_cand = next((r["sample_id"] for r in results if "wt" in r["sample_id"].lower()), None)
         ref_id = wt_cand or results[0]["sample_id"]
 
-    ref_tm = next((r["tm_c"] for r in results if r["sample_id"] == ref_id), results[0]["tm_c"])
+    ref_rec = next((r for r in results if r["sample_id"] == ref_id), results[0])
+    ref_ident = bool(ref_rec.get("tm_identifiable", True)) and ref_rec.get("tm_c") is not None
+    ref_tm: float | None = float(ref_rec["tm_c"]) if ref_ident else None
     for r in results:
-        r["delta_tm_c"] = round(float(r["tm_c"]) - float(ref_tm), 3)
+        r_ident = bool(r.get("tm_identifiable", True)) and r.get("tm_c") is not None
+        if ref_ident and r_ident and ref_tm is not None:
+            r["delta_tm_c"] = round(float(r["tm_c"]) - ref_tm, 3)
+        else:
+            r["delta_tm_c"] = None
 
     pass_count = sum(1 for r in results if r["qc_status"] == "PASS")
     warn_count = sum(1 for r in results if r["qc_status"] == "WARN")

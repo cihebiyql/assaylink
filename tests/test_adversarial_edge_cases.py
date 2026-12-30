@@ -1,4 +1,4 @@
-"""Adversarial scientific, security, compliance & interoperability regression tests (zeroing Codex P1 gaps)."""
+"""Adversarial scientific, security, compliance & interoperability regression tests (closing scientific audit P1 gaps)."""
 
 from __future__ import annotations
 

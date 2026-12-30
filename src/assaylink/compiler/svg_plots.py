@@ -279,17 +279,26 @@ def render_thermal_svg(batch_or_sample: dict[str, Any], *, sample_id: str | None
     def sd(v: float) -> float:
         return bot_top + bot_h - (v - dmin) / max(dmax - dmin, 1e-6) * bot_h
 
+    focus_tm_ident = bool(focus.get("tm_identifiable", True)) and focus.get("tm_c") is not None
+    focus_tm2_ident = focus_tm_ident and (focus.get("tm2_identifiable") is not False) and focus.get("tm2_c") is not None
     ci = focus.get("tm_ci95_c") or [None, None]
-    ci_txt = f"[{ci[0]:.2f}, {ci[1]:.2f}] °C" if (ci[0] is not None and ci[1] is not None) else "N/A"
-    tm2_sub = f" · T_m2 = {focus['tm2_c']:.2f} °C" if focus.get("tm2_c") is not None else ""
-    tagg_sub = f" · T_agg = {focus['t_agg_c']:.2f} °C" if focus.get("t_agg_c") is not None else ""
+    ci_txt = f"[{float(ci[0]):.2f}, {float(ci[1]):.2f}] °C" if (focus_tm_ident and ci[0] is not None and ci[1] is not None) else "N/A"
+    tm2_sub = f" · T_m2 = {float(focus['tm2_c']):.2f} °C" if focus_tm2_ident else ""
+    tagg_sub = f" · T_agg = {float(focus['t_agg_c']):.2f} °C" if focus.get("t_agg_c") is not None else ""
+    r2_val = (focus.get("goodness_of_fit") or {}).get("r_squared")
+    r2_txt = f"{float(r2_val):.4f}" if r2_val is not None else "N/A"
+    tm_head_txt = (
+        f"T_m1 = {float(focus['tm_c']):.2f} °C (95% CI {ci_txt})"
+        if focus_tm_ident
+        else "T_m1 = Unidentifiable"
+    )
 
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" '
         f'font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif">',
         f'<rect width="{width}" height="{height}" fill="#FFFFFF" rx="8"/>',
         f'<text x="{ml}" y="30" font-size="16" font-weight="700" fill="#0F172A">{escape(heading)}</text>',
-        f'<text x="{ml}" y="48" font-size="11" fill="#475569">T_m1 = {focus["tm_c"]:.2f} °C (95% CI {escape(ci_txt)}){escape(tm2_sub)}{escape(tagg_sub)} · R² = {focus["goodness_of_fit"]["r_squared"]:.4f}</text>',
+        f'<text x="{ml}" y="48" font-size="11" fill="#475569">{escape(tm_head_txt)}{escape(tm2_sub)}{escape(tagg_sub)} · R² = {escape(r2_txt)}</text>',
         _qc_badge_svg(width - 92, 16, qc_status),
         f'<rect x="{ml}" y="{mt}" width="{pw}" height="{top_h}" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>',
         f'<rect x="{ml}" y="{bot_top}" width="{pw}" height="{bot_h}" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>',
@@ -327,23 +336,34 @@ def render_thermal_svg(batch_or_sample: dict[str, Any], *, sample_id: str | None
         lines.append(f'<polyline fill="none" stroke="{col}" stroke-width="{sw}" stroke-opacity="{op}" points="{_polyline(der_pts)}"/>')
 
         if is_focus:
-            xtm = sx(s["tm_c"])
-            xon = sx(s["t_onset_c"])
-            lines.append(f'<line x1="{xtm:.1f}" y1="{mt}" x2="{xtm:.1f}" y2="{bot_top + bot_h}" stroke="{col}" stroke-dasharray="5,3" stroke-width="1.3"/>')
-            lines.append(f'<text x="{xtm + 4:.1f}" y="{mt + 14}" font-size="10" font-weight="700" fill="{col}">T_m1 {s["tm_c"]:.1f}°C</text>')
-            if s.get("tm2_c") is not None and tmin <= s["tm2_c"] <= tmax:
-                xtm2 = sx(s["tm2_c"])
-                lines.append(f'<line x1="{xtm2:.1f}" y1="{mt}" x2="{xtm2:.1f}" y2="{bot_top + bot_h}" stroke="#7C3AED" stroke-dasharray="5,3" stroke-width="1.3"/>')
-                lines.append(f'<text x="{xtm2 + 4:.1f}" y="{mt + 28}" font-size="10" font-weight="700" fill="#7C3AED">T_m2 {s["tm2_c"]:.1f}°C</text>')
-            if s.get("t_agg_c") is not None and tmin <= s["t_agg_c"] <= tmax:
-                xagg = sx(s["t_agg_c"])
-                agg_anchor = "start" if xagg < ml + 75 else "end"
-                agg_dx = 4.0 if agg_anchor == "start" else -4.0
-                lines.append(f'<line x1="{xagg:.1f}" y1="{mt}" x2="{xagg:.1f}" y2="{bot_top + bot_h}" stroke="#D97706" stroke-dasharray="3,2" stroke-width="1.4"/>')
-                lines.append(f'<text x="{xagg + agg_dx:.1f}" y="{mt + 42}" text-anchor="{agg_anchor}" font-size="9.5" font-weight="700" fill="#D97706">T_agg {s["t_agg_c"]:.1f}°C</text>')
-            if tmin <= s["t_onset_c"] <= tmax:
-                lines.append(f'<line x1="{xon:.1f}" y1="{mt}" x2="{xon:.1f}" y2="{mt + top_h}" stroke="#64748B" stroke-dasharray="3,3" stroke-width="1"/>')
-                lines.append(f'<text x="{xon + 4:.1f}" y="{mt + top_h - 8}" font-size="9.5" fill="#475569">T_onset {s["t_onset_c"]:.1f}°C</text>')
+            s_tm_ident = bool(s.get("tm_identifiable", True)) and s.get("tm_c") is not None
+            s_tm2_ident = s_tm_ident and (s.get("tm2_identifiable") is not False) and s.get("tm2_c") is not None
+            if s_tm_ident:
+                tm_v = float(s["tm_c"])
+                if tmin <= tm_v <= tmax:
+                    xtm = sx(tm_v)
+                    lines.append(f'<line x1="{xtm:.1f}" y1="{mt}" x2="{xtm:.1f}" y2="{bot_top + bot_h}" stroke="{col}" stroke-dasharray="5,3" stroke-width="1.3"/>')
+                    lines.append(f'<text x="{xtm + 4:.1f}" y="{mt + 14}" font-size="10" font-weight="700" fill="{col}">T_m1 {tm_v:.1f}°C</text>')
+            if s_tm2_ident:
+                tm2_v = float(s["tm2_c"])
+                if tmin <= tm2_v <= tmax:
+                    xtm2 = sx(tm2_v)
+                    lines.append(f'<line x1="{xtm2:.1f}" y1="{mt}" x2="{xtm2:.1f}" y2="{bot_top + bot_h}" stroke="#7C3AED" stroke-dasharray="5,3" stroke-width="1.3"/>')
+                    lines.append(f'<text x="{xtm2 + 4:.1f}" y="{mt + 28}" font-size="10" font-weight="700" fill="#7C3AED">T_m2 {tm2_v:.1f}°C</text>')
+            if s.get("t_agg_c") is not None:
+                tagg_v = float(s["t_agg_c"])
+                if tmin <= tagg_v <= tmax:
+                    xagg = sx(tagg_v)
+                    agg_anchor = "start" if xagg < ml + 75 else "end"
+                    agg_dx = 4.0 if agg_anchor == "start" else -4.0
+                    lines.append(f'<line x1="{xagg:.1f}" y1="{mt}" x2="{xagg:.1f}" y2="{bot_top + bot_h}" stroke="#D97706" stroke-dasharray="3,2" stroke-width="1.4"/>')
+                    lines.append(f'<text x="{xagg + agg_dx:.1f}" y="{mt + 42}" text-anchor="{agg_anchor}" font-size="9.5" font-weight="700" fill="#D97706">T_agg {tagg_v:.1f}°C</text>')
+            if s_tm_ident and s.get("t_onset_c") is not None:
+                ton_v = float(s["t_onset_c"])
+                if tmin <= ton_v <= tmax:
+                    xon = sx(ton_v)
+                    lines.append(f'<line x1="{xon:.1f}" y1="{mt}" x2="{xon:.1f}" y2="{mt + top_h}" stroke="#64748B" stroke-dasharray="3,3" stroke-width="1"/>')
+                    lines.append(f'<text x="{xon + 4:.1f}" y="{mt + top_h - 8}" font-size="9.5" fill="#475569">T_onset {ton_v:.1f}°C</text>')
 
     # Legend
     lx = ml + pw + 16
@@ -351,10 +371,16 @@ def render_thermal_svg(batch_or_sample: dict[str, Any], *, sample_id: str | None
     for idx, s in enumerate(plotted_samples):
         col = safe_hex_color(PALETTE[idx % len(PALETTE)])
         ly = mt + 30 + idx * 24
-        dtm = float(s.get("delta_tm_c") or 0.0)
+        s_tm_ident = bool(s.get("tm_identifiable", True)) and s.get("tm_c") is not None
+        if s_tm_ident:
+            dtm_raw = s.get("delta_tm_c")
+            dtm_txt = f" ({float(dtm_raw):+.1f}°C)" if dtm_raw is not None else ""
+            leg_lbl = f"{float(s['tm_c']):.1f}°C{dtm_txt}"
+        else:
+            leg_lbl = "Unidentifiable"
         lines.append(f'<line x1="{lx}" y1="{ly}" x2="{lx + 14}" y2="{ly}" stroke="{col}" stroke-width="2.5"/>')
         lines.append(f'<text x="{lx + 20}" y="{ly + 3.5}" font-size="10" font-weight="600" fill="#0F172A">{escape(str(s["sample_id"])[:16])}</text>')
-        lines.append(f'<text x="{lx + 20}" y="{ly + 15}" font-size="9.5" fill="#475569">{s["tm_c"]:.1f}°C ({dtm:+.1f}°C)</text>')
+        lines.append(f'<text x="{lx + 20}" y="{ly + 15}" font-size="9.5" fill="#475569">{escape(leg_lbl)}</text>')
 
     lines.append(f'<text x="{ml + pw / 2:.1f}" y="{height - 14}" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B">Temperature (°C)</text>')
     lines.append(f'<text x="22" y="{mt + top_h / 2:.1f}" text-anchor="middle" font-size="12" font-weight="600" fill="#1E293B" transform="rotate(-90 22 {mt + top_h / 2:.1f})">Ratio F350 / F330</text>')

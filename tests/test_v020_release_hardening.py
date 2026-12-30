@@ -12,15 +12,22 @@ from __future__ import annotations
 import logging
 import math
 import warnings
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
 
 from assaylink.bridge.handoff import FigMolWetlabOverlayModel, build_figmol_wetlab_overlay, parse_seqclone_plate_map
 from assaylink.compiler.dossier import build_biophysical_dossier
+from assaylink.compiler.svg_plots import render_thermal_svg
 from assaylink.engine import AssayLinkEngine
 from assaylink.science.dose_response import evaluate_4pl, fit_elisa_4pl_batch, fit_single_4pl
-from assaylink.science.thermal import evaluate_boltzmann_two_state, fit_single_thermal_curve
+from assaylink.science.thermal import (
+    evaluate_boltzmann_dual_domain,
+    evaluate_boltzmann_two_state,
+    fit_nanodsf_batch,
+    fit_single_thermal_curve,
+)
 
 
 def test_dossier_missing_or_empty_qc_status_never_defaults_to_pass() -> None:
@@ -231,3 +238,146 @@ def test_extrapolated_4pl_xc50_and_boundary_pinned_thermal_tm_marked_unidentifia
     assert dos["audit_json"]["modalities"]["nanodsf_thermal"]["tm_identifiable"] is False
     assert dos["audit_json"]["modalities"]["nanodsf_thermal"]["tm_c"] is None
     assert "Unidentifiable" in dos["html"]
+
+
+def test_dual_domain_tm2_bound_pinned_fails_and_suppresses_downstream() -> None:
+    """Blocker 1: Dual-domain curve with interior Tm1=52 C and boundary-pinned Tm2 (~92 C in [25, 85] C) fails & suppresses tm2_c."""
+    temps = np.arange(25.0, 85.5, 0.5)
+    y_dual_pin = evaluate_boltzmann_dual_domain(temps, 52.0, 40.0, 1.5, 2.0, 0.68, 0.0, 0.18, 0.22, 0.0)
+    r_dual = fit_single_thermal_curve(temps, y_dual_pin, sample_id="DualPinTm2", model_selection="dual")
+
+    assert r_dual["selected_model"] == "dual_domain_two_state"
+    assert r_dual["tm_identifiable"] is True
+    assert r_dual["tm2_identifiable"] is False
+    assert r_dual["tm2_ci95_c"] == [None, None]
+    assert r_dual["qc_status"] == "FAIL"
+    assert any(a["code"] == "TM_EXTRAPOLATED_UNIDENTIFIABLE" and a["severity"] == "FAIL" for a in r_dual["qc_alarms"])
+
+    # Handoff & dossier must suppress boundary-pinned tm2_c to None while preserving interior tm_c
+    batch = {"samples": [{**r_dual, "delta_tm_c": 0.0}]}
+    ov = build_figmol_wetlab_overlay(thermal_fit=batch)
+    c_rec = ov["constructs"][0]
+    assert c_rec["tm_c"] == pytest.approx(52.0, abs=0.5)
+    assert c_rec["tm2_c"] is None
+
+    dos = build_biophysical_dossier(thermal_fit=batch, sample_id="DualPinTm2")
+    th_aud = dos["audit_json"]["modalities"]["nanodsf_thermal"]
+    assert th_aud["tm_identifiable"] is True
+    assert th_aud["tm2_identifiable"] is False
+    assert th_aud["tm_c"] == pytest.approx(52.0, abs=0.5)
+    assert th_aud["tm2_c"] is None
+    assert th_aud["tm2_ci95_c"] == [None, None]
+
+    # render_thermal_svg must omit boundary-pinned T_m2 marker & subtitle while rendering T_m1 cleanly
+    svg = render_thermal_svg(batch, sample_id="DualPinTm2")
+    assert ET.fromstring(svg).tag.endswith("svg")
+    assert "T_m1" in svg
+    assert "T_m2" not in svg
+
+
+def test_nanodsf_batch_unidentifiable_delta_tm_none_and_dossier_zero_leak() -> None:
+    """Blockers 1 & 2: Unidentifiable sample or WT reference yields delta_tm_c=None; dossier suppresses all derived thermal fields."""
+    temps = np.arange(25.0, 85.5, 0.5)
+    y_wt = evaluate_boltzmann_two_state(temps, 60.0, 1.5, 0.65, 0.0, 1.00, 0.0)
+    y_pin_min = evaluate_boltzmann_two_state(temps, 12.0, 2.0, 0.65, 0.0, 1.00, 0.0)
+    y_pin_max = evaluate_boltzmann_two_state(temps, 96.0, 2.0, 0.65, 0.0, 1.00, 0.0)
+    scat = 10.0 + 80.0 / (1.0 + np.exp(-(temps - 72.0) / 1.5))
+
+    batch = fit_nanodsf_batch(
+        [
+            {"sample_id": "WT_Ref", "temperature_c": temps.tolist(), "ratio": y_wt.tolist()},
+            {"sample_id": "PinMin", "temperature_c": temps.tolist(), "ratio": y_pin_min.tolist()},
+            {"sample_id": "PinMax", "temperature_c": temps.tolist(), "ratio": y_pin_max.tolist(), "scattering": scat.tolist()},
+        ],
+        reference_sample_id="WT_Ref",
+        model_selection="single",
+    )
+    by_id = {s["sample_id"]: s for s in batch["samples"]}
+    assert by_id["WT_Ref"]["tm_identifiable"] is True
+    assert by_id["WT_Ref"]["delta_tm_c"] == pytest.approx(0.0)
+    assert by_id["PinMin"]["tm_identifiable"] is False
+    assert by_id["PinMin"]["delta_tm_c"] is None
+    assert by_id["PinMax"]["tm_identifiable"] is False
+    assert by_id["PinMax"]["delta_tm_c"] is None
+    assert by_id["PinMax"]["colloidal_stability_margin_c"] is None
+
+    # Dossier for PinMax must suppress tm_c, t_onset_c, delta_tm_c, colloidal_stability_margin_c & leak no T_onset in HTML KPI
+    dos = build_biophysical_dossier(thermal_fit=batch, sample_id="PinMax")
+    th_aud = dos["audit_json"]["modalities"]["nanodsf_thermal"]
+    assert th_aud["tm_identifiable"] is False
+    assert th_aud["tm_c"] is None
+    assert th_aud["tm_ci95_c"] == [None, None]
+    assert th_aud["t_onset_c"] is None
+    assert th_aud["delta_tm_c"] is None
+    assert th_aud["colloidal_stability_margin_c"] is None
+    assert th_aud["t_agg_c"] is not None
+    assert "T_onset" not in dos["html"].split('<section class="card">')[0]
+
+    # When reference itself is unidentifiable, ALL batch delta_tm_c must be None (never subtract boundary artifact!)
+    batch_bad_ref = fit_nanodsf_batch(
+        [
+            {"sample_id": "WT_Pinned", "temperature_c": temps.tolist(), "ratio": y_pin_max.tolist()},
+            {"sample_id": "GoodMut", "temperature_c": temps.tolist(), "ratio": y_wt.tolist()},
+        ],
+        reference_sample_id="WT_Pinned",
+        model_selection="single",
+    )
+    assert batch_bad_ref["reference_tm_c"] is None
+    assert all(s["delta_tm_c"] is None for s in batch_bad_ref["samples"])
+
+
+def test_render_thermal_svg_handles_none_and_unidentifiable_without_typeerror() -> None:
+    """Blocker 3: render_thermal_svg & dossier must never crash on None fields and must hide unidentifiable Tm markers."""
+    temps = np.arange(25.0, 85.5, 1.0)
+    y_wt = evaluate_boltzmann_two_state(temps, 60.0, 1.5, 0.65, 0.0, 1.00, 0.0)
+    base_fit = fit_single_thermal_curve(temps, y_wt, sample_id="NullFields", model_selection="single")
+
+    # 1. Explicit None fields (tm_c=None, t_onset_c=None, tm2_c=None, delta_tm_c=None) -> zero TypeError
+    null_sample = {
+        **base_fit,
+        "tm_identifiable": False,
+        "tm_c": None,
+        "tm_ci95_c": [None, None],
+        "tm2_c": None,
+        "t_onset_c": None,
+        "delta_tm_c": None,
+    }
+    svg_null = render_thermal_svg({"samples": [null_sample]}, sample_id="NullFields")
+    assert ET.fromstring(svg_null).tag.endswith("svg")
+    assert "Unidentifiable" in svg_null
+    assert "T_onset" not in svg_null
+
+    dos_null = build_biophysical_dossier(thermal_fit={"samples": [null_sample]}, sample_id="NullFields")
+    assert "<!DOCTYPE html>" in dos_null["html"]
+    assert "Unidentifiable" in dos_null["html"]
+
+    # 2. Numeric boundary artifact (tm_c=84.0, t_onset_c=78.1) with tm_identifiable=False -> hides markers & renders Unidentifiable
+    unident_sample = {
+        **base_fit,
+        "sample_id": "Pinned84",
+        "tm_identifiable": False,
+        "tm_c": 84.0,
+        "t_onset_c": 78.1,
+        "delta_tm_c": None,
+    }
+    svg_unident = render_thermal_svg({"samples": [unident_sample]}, sample_id="Pinned84")
+    assert ET.fromstring(svg_unident).tag.endswith("svg")
+    assert "Unidentifiable" in svg_unident
+    assert "84.0" not in svg_unident
+    assert "78.1" not in svg_unident
+
+
+def test_constant_signal_4pl_emits_zero_constant_input_warnings() -> None:
+    """Cleanup: Constant-signal 4PL input (y == 1.0) must not emit scipy.stats.ConstantInputWarning."""
+    concs = np.geomspace(0.01, 1000.0, 9)
+    y_const = np.ones_like(concs)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        res = fit_elisa_4pl_batch(
+            [{"sample_id": "FlatConst", "concentration_nm": concs.tolist(), "response": y_const.tolist()}],
+            mode="auto",
+        )
+    const_warns = [w for w in caught if "ConstantInputWarning" in w.category.__name__ or "constant" in str(w.message).lower()]
+    assert const_warns == [], f"Unexpected constant-input warnings: {[(w.category.__name__, str(w.message)) for w in const_warns]}"
+    assert res["samples"][0]["qc_status"] == "FAIL"
+    assert res["samples"][0]["hook_effect"]["detected"] is False

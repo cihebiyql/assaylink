@@ -1024,11 +1024,12 @@ def build_figmol_wetlab_overlay(
     if thermal_fit:
         for s in thermal_fit.get("samples") or []:
             rec = _resolve_record(s["sample_id"], well=s.get("well"))
-            tm_ident = bool(s.get("tm_identifiable", True))
+            tm_ident = bool(s.get("tm_identifiable", True)) and s.get("tm_c") is not None
+            tm2_ident = tm_ident and (s.get("tm2_identifiable") is not False) and s.get("tm2_c") is not None
             rec["tm_c"] = s["tm_c"] if tm_ident else None
             rec["tm_ci95_c"] = s["tm_ci95_c"] if tm_ident else None
-            rec["tm2_c"] = s.get("tm2_c") if tm_ident else None
-            rec["t_onset_c"] = s["t_onset_c"] if tm_ident else None
+            rec["tm2_c"] = s.get("tm2_c") if tm2_ident else None
+            rec["t_onset_c"] = s.get("t_onset_c") if tm_ident else None
             rec["t_agg_c"] = s.get("t_agg_c")
             rec["delta_tm_c"] = s.get("delta_tm_c") if tm_ident else None
             rec["thermal_qc"] = s["qc_status"]

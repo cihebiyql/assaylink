@@ -232,8 +232,12 @@ def _detect_hook_effect(
             means < means[ext_idx] - max(3.0 * sigma_rep, 0.15 * max(primary_excursion, 1e-6))
         )
         # Pre-hook branch should trend monotonically upward (Spearman > 0.6)
-        pre_rho = float(stats.spearmanr(np.arange(ext_idx + 1), means[: ext_idx + 1]).statistic)
-        branch_ok = math.isfinite(pre_rho) and pre_rho >= 0.65
+        pre_slice = means[: ext_idx + 1]
+        if float(np.ptp(pre_slice)) > 0.0:
+            pre_rho = float(stats.spearmanr(np.arange(ext_idx + 1), pre_slice).statistic)
+            branch_ok = math.isfinite(pre_rho) and pre_rho >= 0.65
+        else:
+            branch_ok = False
     else:
         interior = means[2 : m - 1]
         if len(interior) == 0:
@@ -245,8 +249,12 @@ def _detect_hook_effect(
         affected_mask = (np.arange(m) > ext_idx) & (
             means > means[ext_idx] + max(3.0 * sigma_rep, 0.15 * max(primary_excursion, 1e-6))
         )
-        pre_rho = float(stats.spearmanr(np.arange(ext_idx + 1), means[: ext_idx + 1]).statistic)
-        branch_ok = math.isfinite(pre_rho) and pre_rho <= -0.65
+        pre_slice = means[: ext_idx + 1]
+        if float(np.ptp(pre_slice)) > 0.0:
+            pre_rho = float(stats.spearmanr(np.arange(ext_idx + 1), pre_slice).statistic)
+            branch_ok = math.isfinite(pre_rho) and pre_rho <= -0.65
+        else:
+            branch_ok = False
 
     rebound_pct = (100.0 * rebound / primary_excursion) if primary_excursion > 1e-9 else 0.0
     # Stricter SNR floor for singleton curves (eliminates 84% white-noise false positives!)

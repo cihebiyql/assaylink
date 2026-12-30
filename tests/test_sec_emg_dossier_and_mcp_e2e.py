@@ -382,8 +382,8 @@ def test_mcp_real_protocol_all_9_tools_dirty_inputs_and_shared_engine_concurrenc
     assert "injected" not in shared_eng.catalog_info()["samples"]
 
 
-def test_claude_final_signoff_p0_p1_regressions() -> None:
-    """Lock in every P0/P1 finding from Final Claude Sign-Off (Slices A & B)."""
+def test_final_audit_p0_p1_regressions() -> None:
+    """Lock in P0/P1 thermal, 4PL, SEC, SVG, and dossier edge-case regressions."""
     from assaylink.compiler.svg_plots import render_kinetics_svg
     from assaylink.science.dose_response import fit_elisa_4pl_batch
     from assaylink.science.thermal import fit_single_thermal_curve

@@ -453,7 +453,7 @@ def test_figmol_sidecar_k_off_status_kd_method_censor_reason_and_replicates() ->
 
 
 # ---------------------------------------------------------------------------
-# Independent Carbon Review Regression Tests (3 Blocking + 5 Boundary Fixes)
+# Independent Review Regression Tests (3 Blocking + 5 Boundary Fixes)
 # ---------------------------------------------------------------------------
 
 
@@ -772,7 +772,7 @@ def test_review_8_refit_methods_preserve_ingestion_summary() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Final Carbon Re-Audit Regression Tests (81ab02d closing items)
+# Final Audit Regression Tests (closing items)
 # ---------------------------------------------------------------------------
 
 
@@ -1140,7 +1140,7 @@ def test_reviewer_precision_sub_femtomolar_spr_long_parser_not_zeroed() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Re-audit #2 (94d7c26): 3 downstream contract & edge-case fixes
+# Secondary Audit Regression Tests: 3 downstream contract & edge-case fixes
 # ---------------------------------------------------------------------------
 
 
