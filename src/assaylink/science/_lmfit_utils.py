@@ -36,11 +36,14 @@ def is_covariance_positive_definite(
     diag = np.diag(cov_arr)
     if bool(np.any(diag <= 0.0)):
         return False
-    cov_sym = 0.5 * (cov_arr + cov_arr.T)
-    inv_sd = 1.0 / np.sqrt(diag)
-    corr = (cov_sym * inv_sd[:, None]) * inv_sd[None, :]
-    if not bool(np.all(np.isfinite(corr))):
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        inv_sd = 1.0 / np.sqrt(diag)
+        corr_raw = (cov_arr * inv_sd[:, None]) * inv_sd[None, :]
+    if not bool(np.all(np.isfinite(corr_raw))):
         return False
+    if float(np.max(np.abs(corr_raw - corr_raw.T))) > 1e-6:
+        return False
+    corr = 0.5 * (corr_raw + corr_raw.T)
     if float(np.max(np.abs(corr))) > 1.0 + 1e-6:
         return False
     try:

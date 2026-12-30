@@ -449,3 +449,24 @@ def test_sanitize_lmfit_covariance_scale_invariant_pd_and_positive_diagonal_sing
     assert r_spr.errorbars is True
     assert r_spr.params["k_on"].stderr == pytest.approx(1e4)
     assert r_spr.params["k_off"].stderr == pytest.approx(1e-5)
+
+    # 6. Asymmetric matrices must be rejected BEFORE symmetrization (never cancelled to I or PSD)
+    for asym_cov in (
+        np.array([[1.0, 100.0], [-100.0, 1.0]], dtype=float),
+        np.array([[1.0, 0.9], [-0.1, 1.0]], dtype=float),
+    ):
+        r_asym = _make_fake_lmfit_result(["a", "b"], asym_cov)
+        assert _sanitize_lmfit_covariance(r_asym) is True
+        assert r_asym.covar is None
+        assert r_asym.errorbars is False
+        assert all(p.stderr is None and p.correl is None for p in r_asym.params.values())
+
+    # 7. Near-float64-max diagonal must not overflow or emit RuntimeWarning
+    cov_huge = np.array([[1e308, 0.0], [0.0, 1e308]], dtype=float)
+    r_huge = _make_fake_lmfit_result(["a", "b"], cov_huge)
+    with warnings.catch_warnings(record=True) as huge_warns:
+        warnings.simplefilter("always", RuntimeWarning)
+        deg_huge = _sanitize_lmfit_covariance(r_huge)
+    assert huge_warns == [], f"Unexpected RuntimeWarnings on 1e308 diag: {[str(w.message) for w in huge_warns]}"
+    assert deg_huge is False
+    assert r_huge.covar is not None
