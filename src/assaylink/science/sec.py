@@ -19,7 +19,6 @@ Capabilities:
 from __future__ import annotations
 
 import math
-import warnings
 from typing import Any, Literal
 
 import lmfit
@@ -27,6 +26,8 @@ import numpy as np
 from scipy import integrate, signal, sparse
 from scipy.sparse.linalg import spsolve
 from scipy.special import erfcx
+
+from assaylink.science._lmfit_utils import lmfit_minimize_safe
 
 _SQRT2 = math.sqrt(2.0)
 _SQRT2PI = math.sqrt(2.0 * math.pi)
@@ -363,14 +364,9 @@ def _fit_parametric_components(
         return y_fit - _eval_sum(p, x_fit)
 
     try:
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                message=r"invalid value encountered in sqrt",
-                category=RuntimeWarning,
-                module=r"lmfit\.minimizer",
-            )
-            res = lmfit.minimize(_residuals, params, method="least_squares", max_nfev=min(750, 140 * k_comp + 220))
+        res, _ = lmfit_minimize_safe(
+            _residuals, params, method="least_squares", max_nfev=min(750, 140 * k_comp + 220)
+        )
     except Exception:
         return None
 

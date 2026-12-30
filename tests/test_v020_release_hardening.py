@@ -14,6 +14,7 @@ import math
 import warnings
 import xml.etree.ElementTree as ET
 
+import lmfit
 import numpy as np
 import pytest
 
@@ -21,7 +22,12 @@ from assaylink.bridge.handoff import FigMolWetlabOverlayModel, build_figmol_wetl
 from assaylink.compiler.dossier import build_biophysical_dossier
 from assaylink.compiler.svg_plots import render_thermal_svg
 from assaylink.engine import AssayLinkEngine
-from assaylink.science.dose_response import evaluate_4pl, fit_elisa_4pl_batch, fit_single_4pl
+from assaylink.science.dose_response import (
+    _sanitize_lmfit_covariance,
+    evaluate_4pl,
+    fit_elisa_4pl_batch,
+    fit_single_4pl,
+)
 from assaylink.science.thermal import (
     evaluate_boltzmann_dual_domain,
     evaluate_boltzmann_two_state,
@@ -173,8 +179,7 @@ def test_lmfit_singular_covariance_zero_warnings_and_no_fabricated_ci() -> None:
         r_noise = fit_single_4pl(concs, y_noise, sample_id="N1_2", mode="auto")
         r_wrong_pol = eng.run_dose_response(text=hook_txt, mode="inhibition")
 
-    sqrt_warns = [w for w in caught if "invalid value encountered in sqrt" in str(w.message)]
-    assert sqrt_warns == [], f"Unexpected lmfit sqrt warnings: {[str(w.message) for w in sqrt_warns]}"
+    assert caught == [], f"Unexpected RuntimeWarnings: {[str(w.message) for w in caught]}"
 
     # White noise has zero NaN/Inf in exported CIs
     for ci_key in ("xc50_ci95_nm", "hill_ci95", "bottom_ci95", "top_ci95"):
@@ -381,3 +386,66 @@ def test_constant_signal_4pl_emits_zero_constant_input_warnings() -> None:
     assert const_warns == [], f"Unexpected constant-input warnings: {[(w.category.__name__, str(w.message)) for w in const_warns]}"
     assert res["samples"][0]["qc_status"] == "FAIL"
     assert res["samples"][0]["hook_effect"]["detected"] is False
+
+
+def _make_fake_lmfit_result(
+    names: list[str],
+    cov: np.ndarray,
+    *,
+    errorbars: bool = True,
+) -> lmfit.minimizer.MinimizerResult:
+    res = lmfit.minimizer.MinimizerResult()
+    params = lmfit.Parameters()
+    for i, nm in enumerate(names):
+        params.add(nm, value=1.0)
+        params[nm].stderr = float(math.sqrt(max(0.0, float(cov[i, i]))))
+        params[nm].correl = {other: 0.5 for other in names if other != nm}
+    res.params = params
+    res.covar = cov.copy()
+    res.errorbars = errorbars
+    return res
+
+
+def test_sanitize_lmfit_covariance_scale_invariant_pd_and_positive_diagonal_singularity() -> None:
+    """Scale-invariant correlation PD check rejects positive-diagonal singular/indefinite matrices while preserving multi-scale SPR covariance."""
+    # 1. Positive-diagonal collinear rank-deficient covariance (Windows 3.12/3.13 BLAS failure mode)
+    cov_collinear = np.array([[4.3e13, -4.3e13], [-4.3e13, 4.3e13]], dtype=float)
+    r_col = _make_fake_lmfit_result(["bottom", "span"], cov_collinear)
+    assert _sanitize_lmfit_covariance(r_col) is True
+    assert r_col.covar is None
+    assert r_col.errorbars is False
+    assert all(p.stderr is None and p.correl is None for p in r_col.params.values())
+
+    # 2. Cauchy-Schwarz violation (|corr| > 1.0) with positive diagonals
+    cov_cs = np.array([[1.0, 1.05], [1.05, 1.0]], dtype=float)
+    r_cs = _make_fake_lmfit_result(["a", "b"], cov_cs)
+    assert _sanitize_lmfit_covariance(r_cs) is True
+    assert r_cs.covar is None
+    assert all(p.stderr is None for p in r_cs.params.values())
+
+    # 3. Zero-diagonal singular covariance (triggers lmfit scalar divide warning)
+    cov_zero = np.array([[1.0, 0.0], [0.0, 0.0]], dtype=float)
+    r_zero = _make_fake_lmfit_result(["a", "b"], cov_zero)
+    assert _sanitize_lmfit_covariance(r_zero) is True
+    assert r_zero.covar is None
+    assert all(p.stderr is None for p in r_zero.params.values())
+
+    # 4. Indefinite 3x3 with all-positive diagonals and |corr| <= 1
+    cov_indef = np.array(
+        [[1.0, 0.9, 0.9], [0.9, 1.0, -0.9], [0.9, -0.9, 1.0]],
+        dtype=float,
+    )
+    r_indef = _make_fake_lmfit_result(["p1", "p2", "p3"], cov_indef)
+    assert _sanitize_lmfit_covariance(r_indef) is True
+    assert r_indef.covar is None
+    assert all(p.stderr is None for p in r_indef.params.values())
+
+    # 5. Well-posed multi-scale SPR covariance spanning 18 orders of magnitude in variance (var(k_on)=1e8, var(k_off)=1e-10, corr=0.4)
+    off_diag = 0.4 * math.sqrt(1e8 * 1e-10)
+    cov_spr = np.array([[1e8, off_diag], [off_diag, 1e-10]], dtype=float)
+    r_spr = _make_fake_lmfit_result(["k_on", "k_off"], cov_spr)
+    assert _sanitize_lmfit_covariance(r_spr) is False
+    assert r_spr.covar is not None
+    assert r_spr.errorbars is True
+    assert r_spr.params["k_on"].stderr == pytest.approx(1e4)
+    assert r_spr.params["k_off"].stderr == pytest.approx(1e-5)

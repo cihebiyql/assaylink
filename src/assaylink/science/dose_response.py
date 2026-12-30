@@ -12,58 +12,21 @@ Hardened statistical guarantees:
 from __future__ import annotations
 
 import math
-import warnings
 from typing import Any, Literal
 
 import lmfit
 import numpy as np
 from scipy import stats
 
-
-def _sanitize_lmfit_covariance(res: lmfit.minimizer.MinimizerResult) -> bool:
-    """Reject indefinite/singular covariance matrices from lmfit and suppress bogus stderr/CI propagation.
-
-    Returns True when a degenerate/negative-diagonal covariance matrix was detected and invalidated.
-    """
-    cov = getattr(res, "covar", None)
-    if cov is None:
-        return False
-    cov_arr = np.asarray(cov, dtype=float)
-    diag = np.diag(cov_arr) if cov_arr.ndim == 2 else np.array([], dtype=float)
-    invalid = (
-        (not bool(getattr(res, "errorbars", False)))
-        or cov_arr.ndim != 2
-        or cov_arr.shape[0] != cov_arr.shape[1]
-        or (not np.all(np.isfinite(cov_arr)))
-        or bool(np.any(diag < 0.0))
-    )
-    if invalid:
-        res.covar = None
-        res.errorbars = False
-        for par in res.params.values():
-            par.stderr = None
-            par.correl = None
-        return True
-    return False
-
-
-def _lmfit_minimize_safe(
-    residuals_fn: Any,
-    params: lmfit.Parameters,
-    *,
-    method: str,
-) -> tuple[lmfit.minimizer.MinimizerResult, bool]:
-    """Run lmfit.minimize while catching only lmfit's negative-diagonal covar sqrt warning and nulling singular covar."""
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"invalid value encountered in sqrt",
-            category=RuntimeWarning,
-            module=r"lmfit\.minimizer",
-        )
-        res = lmfit.minimize(residuals_fn, params, method=method)
-    cov_degenerate = _sanitize_lmfit_covariance(res)
-    return res, cov_degenerate
+from assaylink.science._lmfit_utils import (
+    is_covariance_positive_definite,
+)
+from assaylink.science._lmfit_utils import (
+    lmfit_minimize_safe as _lmfit_minimize_safe,
+)
+from assaylink.science._lmfit_utils import (
+    sanitize_lmfit_covariance as _sanitize_lmfit_covariance,  # noqa: F401
+)
 
 
 def evaluate_4pl(
@@ -834,12 +797,10 @@ def fit_single_4pl(
     vnames = list(getattr(best_res, "var_names", []) or [])
     cov_valid = (
         (not cov_degenerate)
-        and cov is not None
         and bool(getattr(best_res, "errorbars", False))
-        and np.all(np.isfinite(cov))
-        and bool(np.all(np.diag(cov) >= 0.0))
+        and is_covariance_positive_definite(cov)
     )
-    if cov_valid and "bottom" in vnames and "span" in vnames:
+    if cov_valid and cov is not None and "bottom" in vnames and "span" in vnames:
         ib = vnames.index("bottom")
         ispan = vnames.index("span")
         var_top = float(cov[ib, ib] + cov[ispan, ispan] + 2.0 * cov[ib, ispan])
@@ -848,6 +809,7 @@ def fit_single_4pl(
     if se_top is None and (not cov_degenerate) and se_bot is not None and se_span is not None:
         se_top = math.sqrt(se_bot**2 + se_span**2)
 
+    asymptote_ci_cap = 100.0 * max(observed_span, 1.0)
     xc50_ci: list[float | None] = (
         [float(10.0 ** (log10_xc50 - t_crit * se_lx)), float(10.0 ** (log10_xc50 + t_crit * se_lx))]
         if (not lx_at_bound and se_lx is not None and t_crit * se_lx < 12.0)
@@ -860,12 +822,12 @@ def fit_single_4pl(
     )
     bottom_ci = (
         [round(bottom - t_crit * se_bot, 4), round(bottom + t_crit * se_bot, 4)]
-        if (not bot_at_bound and se_bot is not None)
+        if (not bot_at_bound and se_bot is not None and t_crit * se_bot <= asymptote_ci_cap)
         else [None, None]
     )
     top_ci = (
         [round(top - t_crit * se_top, 4), round(top + t_crit * se_top, 4)]
-        if (not (bot_at_bound or span_at_bound) and se_top is not None)
+        if (not (bot_at_bound or span_at_bound) and se_top is not None and t_crit * se_top <= asymptote_ci_cap)
         else [None, None]
     )
 

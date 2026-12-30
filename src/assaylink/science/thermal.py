@@ -11,12 +11,13 @@ Hardened guarantees:
 from __future__ import annotations
 
 import math
-import warnings
 from typing import Any, Literal
 
 import lmfit
 import numpy as np
 from scipy import signal, special, stats
+
+from assaylink.science._lmfit_utils import lmfit_minimize_safe
 
 
 def _lmfit_minimize_safe(
@@ -27,29 +28,7 @@ def _lmfit_minimize_safe(
     max_nfev: int | None = None,
 ) -> lmfit.minimizer.MinimizerResult:
     """Run lmfit.minimize and invalidate indefinite/singular covariance matrices cleanly."""
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message=r"invalid value encountered in sqrt",
-            category=RuntimeWarning,
-            module=r"lmfit\.minimizer",
-        )
-        res = lmfit.minimize(residuals_fn, params, method=method, max_nfev=max_nfev)
-    cov = getattr(res, "covar", None)
-    if cov is not None:
-        cov_arr = np.asarray(cov, dtype=float)
-        if (
-            (not bool(getattr(res, "errorbars", False)))
-            or cov_arr.ndim != 2
-            or cov_arr.shape[0] != cov_arr.shape[1]
-            or (not np.all(np.isfinite(cov_arr)))
-            or bool(np.any(np.diag(cov_arr) < 0.0))
-        ):
-            res.covar = None
-            res.errorbars = False
-            for par in res.params.values():
-                par.stderr = None
-                par.correl = None
+    res, _ = lmfit_minimize_safe(residuals_fn, params, method=method, max_nfev=max_nfev)
     return res
 
 
